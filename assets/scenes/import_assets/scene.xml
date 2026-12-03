@@ -1,0 +1,15 @@
+<mujoco model="external assets and heightfield">
+  <compiler angle="degree" meshdir="."/>
+  <asset>
+    <mesh name="tetra" file="tetra.obj" scale="0.4 0.5 0.6"/>
+    <hfield name="terrain" nrow="5" ncol="5" size="0.8 0.7 0.25 0.05"
+      elevation="0 0 0 0 0  0 0.2 0.4 0.2 0  0 0.4 1 0.4 0  0 0.2 0.4 0.2 0  0 0 0 0 0"/>
+  </asset>
+  <worldbody>
+    <light pos="0 -2 5"/>
+    <geom name="floor" type="plane" size="3 3 0.1" rgba="0.6 0.6 0.6 1"/>
+    <geom name="hill" type="hfield" hfield="terrain" pos="-0.9 0 0.05" rgba="0.4 0.7 0.3 1"/>
+    <include file="object.xml"/>
+    <camera name="front" pos="3 -5 3" xyaxes="0.857493 0.514496 0 -0.235294 0.392157 0.889757" fovy="45"/>
+  </worldbody>
+</mujoco>

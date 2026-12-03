@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "physspec-data"
+version = "1.0.0"
+description = "MuJoCo scenes to calibrated RGB-D and canonical MJCF training pairs"
+requires-python = ">=3.11"
+dependencies = ["mujoco-core[rendering]==4.0.1", "numpy>=2", "pillow>=11"]
+
+[project.scripts]
+physspec-data = "physspec_data.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

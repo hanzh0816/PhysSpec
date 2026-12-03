@@ -1,0 +1,13 @@
+.venv/
+.venv-rgbd/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+outputs/
+.pytest_cache/
+.aws/
+.codex/
+.agents/
+.env
+.env.*

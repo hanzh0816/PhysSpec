@@ -1,0 +1,49 @@
+<mujoco model="PhysSpec headless smoke test">
+  <compiler angle="degree"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <visual>
+    <global offwidth="960" offheight="640"/>
+    <quality shadowsize="2048"/>
+    <headlight ambient="0.25 0.25 0.25" diffuse="0.35 0.35 0.35" specular="0.1 0.1 0.1"/>
+    <rgba haze="0.08 0.11 0.16 1"/>
+  </visual>
+  <statistic center="0 0 0.9" extent="4.5"/>
+  <default>
+    <geom friction="0.7 0.01 0.001" solref="0.015 1" solimp="0.95 0.99 0.001"/>
+  </default>
+  <asset>
+    <texture name="sky" type="skybox" builtin="gradient" rgb1="0.08 0.11 0.18" rgb2="0.3 0.4 0.5" width="512" height="3072"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.18 0.23 0.28" rgb2="0.22 0.28 0.33" width="512" height="512"/>
+    <material name="floor" texture="grid" texrepeat="8 8" reflectance="0.08"/>
+    <material name="step" rgba="0.5 0.63 0.69 1" specular="0.25" shininess="0.3"/>
+    <material name="blue" rgba="0.10 0.61 0.91 1" specular="0.5" shininess="0.6"/>
+    <material name="orange" rgba="0.96 0.48 0.12 1" specular="0.35" shininess="0.4"/>
+    <material name="red" rgba="0.91 0.23 0.29 1" specular="0.5" shininess="0.5"/>
+    <material name="metal" rgba="0.65 0.72 0.76 1" specular="0.7" shininess="0.6"/>
+  </asset>
+  <worldbody>
+    <light name="key" pos="-3 -4 7" dir="0.3 0.4 -1" diffuse="0.9 0.88 0.82" castshadow="true"/>
+    <light name="fill" pos="4 2 5" dir="-0.4 -0.2 -1" diffuse="0.35 0.45 0.55" castshadow="false"/>
+    <camera name="demo" pos="4.4 -6.6 4.4" xyaxes="0.83205 0.55470 0 -0.224 0.336 0.915" fovy="42"/>
+    <geom name="ground" type="plane" size="5 5 0.1" material="floor"/>
+    <geom name="low_step" type="box" pos="-1.55 0.2 0.15" size="0.3 0.65 0.15" material="step"/>
+    <geom name="middle_step" type="box" pos="-0.95 0.2 0.30" size="0.3 0.65 0.30" material="step"/>
+    <geom name="high_step" type="box" pos="-0.35 0.2 0.45" size="0.3 0.65 0.45" material="step"/>
+    <body name="ball" pos="-0.68 0.12 2.35">
+      <freejoint name="ball_free"/>
+      <geom name="ball_geom" type="sphere" size="0.16" mass="0.45" material="blue"/>
+    </body>
+    <body name="box" pos="0.2 -0.8 1.9" euler="15 10 25">
+      <freejoint name="box_free"/>
+      <geom name="box_geom" type="box" size="0.2 0.2 0.2" mass="0.8" material="orange"/>
+    </body>
+    <geom name="stand_base" type="cylinder" pos="1.45 0.75 0.06" size="0.28 0.06" material="metal"/>
+    <geom name="stand_post" type="capsule" fromto="1.45 0.75 0.1 1.45 0.75 1.95" size="0.035" material="metal"/>
+    <geom name="stand_arm" type="capsule" fromto="1.45 0.75 1.95 1.45 0.45 1.95" size="0.035" material="metal"/>
+    <body name="pendulum" pos="1.45 0.45 1.95" euler="0 -45 0">
+      <joint name="pendulum_hinge" type="hinge" axis="0 1 0" damping="0.035" armature="0.01"/>
+      <geom name="pendulum_rod" type="capsule" fromto="0 0 0 0 0 -1.05" size="0.025" mass="0.15" material="metal" contype="0" conaffinity="0"/>
+      <geom name="pendulum_bob" type="sphere" pos="0 0 -1.05" size="0.16" mass="0.7" material="red"/>
+    </body>
+  </worldbody>
+</mujoco>
