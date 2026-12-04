@@ -6,32 +6,18 @@ v1.0 处理单帧几何：动态场景先推进到指定时刻，再把几何体
 
 ## 结构与职责
 
-```text
-PhysSpec/
-├── pyproject.toml                  # 包 physspec-data，版本 1.0.0
-├── src/physspec_data/
-│   ├── cli.py                      # generate / convert / pack / check
-│   ├── scenes.py                   # 8 类程序化场景
-│   ├── export.py                   # 当前状态 → 规范化静态 MJCF
-│   ├── render.py                   # 离屏 RGB-D、分割、相机标定
-│   ├── dataset.py                  # 场景划分、批量生成、SFT 打包
-│   ├── check.py                    # 加载与深度重渲染检查
-│   └── paths.py                    # 日期、类别与运行目录
-├── config/dataset_{demo,pilot,import}.json
-├── assets/scenes/import_assets/    # include、外部 mesh、heightfield 导入示例
-├── tests/                         # unittest，无额外测试框架
-├── scripts/
-│   ├── env/                       # setup.sh、activate.sh
-│   ├── data/                      # pipeline.sh、export_static_scene.py
-│   ├── inference/                 # deepseek.py、run_deepseek.sh
-│   ├── evaluation/                # scene_xml.py
-│   └── render/                    # video.py
-└── outputs/YYYY-MM-DD/datasets/<HHMMSS>_<name>/
-```
+| 目录 | 职责 |
+|---|---|
+| `src/physspec_data/` | 程序化场景、静态几何导出、RGB-D 渲染、划分与打包、结果检查 |
+| `config/` | 数据源、采样、渲染和划分配置 |
+| `assets/scenes/` | MJCF 场景及其外部资源 |
+| `scripts/` | 环境、数据、推理、评估和视频导出入口 |
+| `tests/` | 标准库 unittest 测试 |
+| `outputs/` | 按日期和实验类别归档的生成数据 |
 
 模块间直接传 MuJoCo model/data、NumPy 数组和普通 dict。配置为 JSON；没有服务、数据库、任务调度或完整性哈希。
 
-`scripts/data/pipeline.sh` 是本管线入口。另一个入口 `scripts/data/export_static_scene.py` 保留外观，供 DeepSeek 推理与 `scripts/evaluation/scene_xml.py` 使用；其参考目录含旧版 `camera.json`、`depth_preview.png` 和 `foreground_mask.png`。本管线使用去外观标签、`depth.png` 和新版相机字段，不能将数据集视角目录直接当作旧重建链的参考目录。
+`physspec-data` 是安装后的命令行入口，`scripts/data/pipeline.sh` 提供快捷封装。另一个入口 `scripts/data/export_static_scene.py` 保留外观，供 DeepSeek 推理与 `scripts/evaluation/scene_xml.py` 使用；其参考目录含旧版 `camera.json`、`depth_preview.png` 和 `foreground_mask.png`。本管线使用去外观标签、`depth.png` 和新版相机字段，不能将数据集视角目录直接当作旧重建链的参考目录。
 
 ## 数据流
 
@@ -91,45 +77,38 @@ g = round(1 + 254 × (1 - clip((d - near) / (far - near), 0, 1)))
 
 ## 运行
 
-新环境安装：
+先按 [README 环境配置](../README.md#环境配置) 安装 uv 和系统渲染库。以下命令在项目根目录执行：
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-MUJOCO_GL=egl physspec-data generate --config config/dataset_demo.json
+uv sync --locked
+uv run --locked physspec-data generate --config config/dataset_demo.json
+uv run --locked physspec-data generate --config config/dataset_pilot.json --workers 2
 ```
 
-Delta 复用现有环境，不需要安装包即可运行源码：
-
-```bash
-cd /home/hzh/code/PhysSpec
-MUJOCO_EGL_DEVICE_ID=1 bash scripts/data/pipeline.sh generate \
-  --config config/dataset_pilot.json --workers 2
-```
+`uv sync` 根据 `pyproject.toml` 和 `uv.lock` 创建 `.venv` 并安装项目，后续通过 `uv run --locked` 使用该环境，无需设置 `PYTHONPATH`。默认 Python 为 `.python-version` 中的 3.11，也支持更高版本。
 
 `--workers` 按场景并行，每个 worker 创建自己的渲染上下文。先用 1–2 个 worker；相机视角在进程内复用同一 renderer。运行目录自动放在北京时间日期下，终端打印最终路径；也可以用 `--output` 指定一个新目录。
 
-封装脚本会加载 `scripts/env/activate.sh`。直接运行 Python 脚本时，先 `source scripts/env/activate.sh`，以加载 `.venv`、EGL 配置及源码路径；Delta 使用 `MUJOCO_EGL_DEVICE_ID=1`。
+默认使用 EGL。多 GPU 环境按本机设备设置 `MUJOCO_EGL_DEVICE_ID`；项目不指定设备索引，也不自动覆盖 EGL vendor 配置。快捷入口 `bash scripts/data/pipeline.sh <子命令>` 会激活已有 `.venv`；手动 `source scripts/env/activate.sh` 后也可直接运行 `physspec-data`。
 
 导入已有场景：
 
 ```bash
-MUJOCO_EGL_DEVICE_ID=1 bash scripts/data/pipeline.sh convert assets/scenes/smoke.xml \
+uv run --locked physspec-data convert assets/scenes/smoke.xml \
   --times 0 0.6 --cameras demo
 
-MUJOCO_EGL_DEVICE_ID=1 bash scripts/data/pipeline.sh convert assets/scenes/import_assets/scene.xml \
+uv run --locked physspec-data convert assets/scenes/import_assets/scene.xml \
   --times 0.1 --views 4
 
-MUJOCO_EGL_DEVICE_ID=1 bash scripts/data/pipeline.sh generate --config config/dataset_import.json
+uv run --locked physspec-data generate --config config/dataset_import.json
 ```
 
 `--cameras` 使用已有命名相机；不指定时自动采样 orbit 相机。命名相机数量决定每个快照的样本数。`convert` 默认全部放入 train，适合收集导入数据；需要混合划分时使用 JSON 配置。
 
-没有 GPU 的机器可使用系统安装的 OSMesa：
+没有 GPU 的机器可在安装系统 OSMesa 库后使用软件渲染：
 
 ```bash
-MUJOCO_GL=osmesa PYTHONPATH=src python -m physspec_data generate \
+MUJOCO_GL=osmesa uv run --locked physspec-data generate \
   --config config/dataset_demo.json
 ```
 
@@ -159,8 +138,8 @@ MUJOCO_GL=osmesa PYTHONPATH=src python -m physspec_data generate \
 SFT JSONL 使用当前机器上的绝对图像路径，方便直接交给 ms-swift。将整个运行目录移动到另一台机器后执行 `pack`，重新生成路径：
 
 ```bash
-bash scripts/data/pipeline.sh pack /path/to/dataset
-MUJOCO_EGL_DEVICE_ID=1 bash scripts/data/pipeline.sh check /path/to/dataset --render-limit 32
+uv run --locked physspec-data pack /path/to/dataset
+uv run --locked physspec-data check /path/to/dataset --render-limit 32
 ```
 
 `check` 加载全部完整场景和 target XML，检查零自由度、图片/标签对应关系、场景组隔离，并对选中的样本重渲染深度。结果写入 `check.json`。不做 RGB 一致性比较，因为目标已经去掉外观。
@@ -170,8 +149,7 @@ MUJOCO_EGL_DEVICE_ID=1 bash scripts/data/pipeline.sh check /path/to/dataset --re
 测试使用标准库 unittest：
 
 ```bash
-source scripts/env/activate.sh
-MUJOCO_EGL_DEVICE_ID=1 python -m unittest discover -s tests -v
+MUJOCO_GL=egl uv run --locked python -m unittest discover -s tests -v
 ```
 
 新增场景家族时，在 `scenes.py` 增加生成函数，并在 `FAMILIES` 和 `_GENERATORS` 中登记；新增数据源时，在 config 的 `sources` 中增加路径和时间。训练前按所选 Qwen processor 统计实际 input＋output token 长度；`summary.json` 的字符数不能替代 token 数。

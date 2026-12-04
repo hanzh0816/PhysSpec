@@ -2,15 +2,8 @@
 set -euo pipefail
 
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-bootstrap_python="${PHYS_SPEC_PYTHON:-python3}"
-
-"$bootstrap_python" -c 'import sys; assert sys.version_info >= (3, 11), "PhysSpec requires Python >= 3.11; set PHYS_SPEC_PYTHON to a suitable interpreter"'
-if [[ ! -x "$project_dir/.venv/bin/python" ]]; then
-  "$bootstrap_python" -m venv "$project_dir/.venv"
+if ! command -v uv >/dev/null 2>&1; then
+  printf '%s\n' 'Install uv first: https://docs.astral.sh/uv/getting-started/installation/' >&2
+  exit 1
 fi
-requirements_file="$project_dir/requirements.txt"
-if [[ -f "$project_dir/requirements.lock.txt" ]]; then
-  requirements_file="$project_dir/requirements.lock.txt"
-fi
-"$project_dir/.venv/bin/python" -m pip install --only-binary=:all: -r "$requirements_file"
-"$project_dir/.venv/bin/python" -m pip check
+exec uv sync --locked --project "$project_dir" "$@"

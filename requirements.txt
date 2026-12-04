@@ -1,4 +1,0 @@
-# MuJoCo physics + classic offscreen rendering, without MuJoCo Studio.
-mujoco-core[rendering]==4.0.1
-imageio==2.38.2
-imageio-ffmpeg==0.8.2

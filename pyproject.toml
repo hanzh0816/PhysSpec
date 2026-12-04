@@ -7,7 +7,13 @@ name = "physspec-data"
 version = "1.0.0"
 description = "MuJoCo scenes to calibrated RGB-D and canonical MJCF training pairs"
 requires-python = ">=3.11"
-dependencies = ["mujoco-core[rendering]==4.0.1", "numpy>=2", "pillow>=11"]
+dependencies = [
+  "mujoco-core[rendering]==4.0.1",
+  "numpy>=2",
+  "pillow>=11",
+  "imageio==2.38.2",
+  "imageio-ffmpeg==0.8.2",
+]
 
 [project.scripts]
 physspec-data = "physspec_data.cli:main"
