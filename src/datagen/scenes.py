@@ -44,7 +44,7 @@ def _body(parent, name, pos, yaw=0):
 
 
 def _object(parent, name, kind, xy, base_z, scale, rng):
-    """Place a vertical primitive with its lowest point at base_z."""
+    """Give one primitive an object frame at its bottom center."""
     if kind == "sphere":
         size, height = [scale], scale
     elif kind == "capsule":
@@ -54,8 +54,21 @@ def _object(parent, name, kind, xy, base_z, scale, rng):
     else:
         size = scale * rng.uniform([0.7, 0.7, 0.8], [1.3, 1.3, 1.7])
         height = size[2]
-    _geom(parent, name, kind, size, [*xy, base_z + height], _color(rng),
-          euler=[0, 0, rng.uniform(-180, 180)])
+    color = _color(rng)
+    body = _body(parent, name, [*xy, base_z], rng.uniform(-180, 180))
+    _geom(body, name, kind, size, [0, 0, height], color)
+    return body
+
+
+def _bottle(parent, name, xy, base_z, scale, rng):
+    """A single object made from a cylindrical body and a narrower neck."""
+    color = _color(rng)
+    body = _body(parent, name, [*xy, base_z], rng.uniform(-180, 180))
+    _geom(body, f"{name}_body", "cylinder", [scale * 0.7, scale],
+          [0, 0, scale], color)
+    _geom(body, f"{name}_neck", "cylinder", [scale * 0.32, scale * 0.3],
+          [0, 0, scale * 2.3], color)
+    return body
 
 
 def _table(parent, name, center, half_size, height, rgba, yaw=0):
@@ -101,8 +114,11 @@ def _tabletop(world, rng):
                        size=int(rng.integers(3, 7)))
     for i, kind in enumerate(kinds):
         xy = [(i % 3 - 1) * half_size[0] * 0.65, (i // 3 - 0.5) * half_size[1]]
-        _object(table, f"table_object_{i}", kind, xy, height + 0.045,
-                rng.uniform(0.07, 0.12), rng)
+        scale = rng.uniform(0.07, 0.12)
+        if i == 0:
+            _bottle(table, "table_bottle", xy, height + 0.045, scale, rng)
+        else:
+            _object(table, f"table_object_{i}", kind, xy, height + 0.045, scale, rng)
 
 
 def _shelves(world, rng):

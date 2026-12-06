@@ -1,6 +1,6 @@
 # PhysSpec
 
-面向极简可执行物理场景描述子的研究项目。当前提供 MuJoCo 场景生成、RGB-D 与静态 XML 导出、VLM 重建和重渲染评估。数据管线 v1.0 制备 `RGB + 深度图 + 相机标定 → 静态 MJCF XML` 训练对，支持 8 类程序化场景和已有 MJCF 导入。
+面向极简可执行物理场景描述子的研究项目。当前提供 MuJoCo 场景生成、RGB-D 与静态 XML 导出、VLM 重建和重渲染评估。数据管线 v1.1 制备 `RGB + 深度图 + 相机标定 → 静态 MJCF XML` 训练对，支持 8 类程序化场景和已有 MJCF 导入。XML 以嵌套 `<body>` 组织对象，用相对于父对象的位置表达空间关系。
 
 ## 环境配置
 
@@ -49,48 +49,52 @@ export __EGL_VENDOR_LIBRARY_FILENAMES="$PWD/config/nvidia_egl.json"
 
 ```bash
 sudo apt-get install -y libosmesa6
-MUJOCO_GL=osmesa uv run --locked physspec-data generate --config config/dataset_demo.json
+MUJOCO_GL=osmesa uv run --locked physspec-datagen generate --config config/dataset_demo.json
 ```
 
-也可以 `source scripts/env/activate.sh` 后直接运行 `python` 或 `physspec-data`。该脚本激活 `.venv` 并将未设置的 `MUJOCO_GL` 默认为 `egl`；不会选择 GPU 或覆盖 EGL vendor 配置。MuJoCo 安装方式见 [官方 Python 文档](https://mujoco.readthedocs.io/en/stable/python.html#installation)。
+也可以 `source scripts/env/activate.sh` 后直接运行 `python` 或 `physspec-datagen`。该脚本激活 `.venv` 并将未设置的 `MUJOCO_GL` 默认为 `egl`；不会选择 GPU 或覆盖 EGL vendor 配置。MuJoCo 安装方式见 [官方 Python 文档](https://mujoco.readthedocs.io/en/stable/python.html#installation)。
 
 ## 目录职责
 
 | 目录 | 作用 |
 |---|---|
-| `src/physspec_data/` | 场景生成、静态 XML 导出、RGB-D 渲染、数据打包与检查 |
+| `src/datagen/` | 场景生成、静态 XML 导出、RGB-D 渲染、数据打包与检查 |
+| `src/recon/` | 单场景实验的输入导出、方法接口和统一评估 |
+| `src/recon/methods/` | 各重建方法自己的 pipeline，例如 `deepseek/pipeline.py` |
+| `src/utils/` | 共享工具，`paths.py` 负责定位项目根目录、创建实验输出目录 |
 | `assets/` | 输入场景和可复用资源 |
 | `config/` | 数据集配置与可选 EGL 配置 |
 | `scripts/env/` | 环境安装和激活入口 |
-| `scripts/data/` | 数据管线入口与保留外观的静态场景导出 |
-| `scripts/inference/` | VLM API 请求与生成结果保存 |
-| `scripts/evaluation/` | 生成 XML 的编译、静态性和重渲染评估 |
 | `scripts/render/` | 仿真视频导出 |
-| `tests/` | 数据管线单元测试 |
+| `tests/` | 数据管线和单场景接口测试 |
 | `docs/` | 数据格式、使用说明和历史实验记录 |
 | `outputs/` | 按日期和类别归档的实验产物，不随 Git 上传 |
 | `.venv/` | uv 管理的 Python 环境，不随 Git 上传 |
 
+命令行入口为 `physspec-datagen` 和 `physspec-recon`。旧命令 `physspec-data`、`physspec-scene` 作为别名保留。
+
 ## 数据生成与检查
 
+在项目根目录运行以下命令。`--output` 指定本次新建的数据目录，省略时程序会自动创建目录并打印路径。
+
 ```bash
-# 小批检查：24 个场景、48 条双图样本
-uv run --locked physspec-data generate --config config/dataset_demo.json
+# 生成 24 个场景、48 条双图样本，然后检查这批数据
+uv run --locked physspec-datagen generate --config config/dataset_demo.json --output outputs/demo
+uv run --locked physspec-datagen check outputs/demo --render-limit 32
 
 # Pilot：1,000 个场景、4,000 条双图样本
-uv run --locked physspec-data generate --config config/dataset_pilot.json --workers 2
+uv run --locked physspec-datagen generate --config config/dataset_pilot.json --workers 2
 
 # 导入已有场景，截取两个时刻
-uv run --locked physspec-data convert assets/scenes/smoke.xml --times 0 0.6 --cameras demo
-
-# 用终端打印的实际数据目录替换下方路径
-uv run --locked physspec-data check /path/to/dataset --render-limit 32
+uv run --locked physspec-datagen convert assets/scenes/smoke.xml --times 0 0.6 --cameras demo
 
 # 数据迁移后，重建训练 JSONL 中的绝对图像路径
-uv run --locked physspec-data pack /path/to/dataset
+uv run --locked physspec-datagen pack /path/to/dataset
 ```
 
-也可使用 `bash scripts/data/pipeline.sh <子命令>`。标签只包含静态几何，移除外观、关节与动力学参数；每个视角一条样本，按场景划分 train/val/test。字段、坐标系、深度编码和检查标准见 [数据管线文档](docs/data_pipeline_v1.md)。
+标签仅包含 plane、sphere、capsule、cylinder、ellipsoid、box 六种静态基本体，不含 `<asset>`；外观、关节与动力学参数全部移除。plane 直接放在 `<worldbody>`，其他几何按对象放入嵌套 `<body>`。对象原点统一为自身几何包围盒的底面中心，坐标轴与世界轴一致；子对象位置相对父对象原点，geom 位置相对所属对象原点。对象分组来自源 body，父关系保留源对象层级，并用当前接触信息为根对象补充支撑关系。
+
+源场景可以使用 include、材质和纹理，但包含 mesh 或 heightfield 几何时导出会明确报错，不会隐式省略或拟合。每个视角一条样本，按场景划分 train/val/test。规范化规则、嵌套示例、可见性处理和检查标准见 [数据管线文档](docs/data_pipeline_v1.md#标签规范化)。旧版平铺 XML 数据需要重新生成；`pack` 只重建训练文件与图像路径，不转换标签结构。
 
 ## 视频导出
 
@@ -102,32 +106,75 @@ uv run --locked python scripts/render/video.py \
 
 输出 `demo.mp4`、预览图和参数记录。`--camera -1` 使用自动相机，`--output-dir` 可指定新的输出目录。
 
-## 静态场景与 VLM 重建
+## 单场景重建接口
+
+给定一帧 RGB-D 和相机标定，能否还原场景中物体的形状、大小和摆放位置？下面用已知场景 `smoke.xml` 做一次可对照的实验。三个命令通过文件衔接。同一份观测可以交给多个重建方法，已有的预测也可以单独评估。
+
+### 1. `prepare` 从已知场景生成观测和评估参考
 
 ```bash
-# 保留材质、灯光与相机，导出静态 XML、RGB、米制深度与标定
-uv run --locked python scripts/data/export_static_scene.py \
-  --scene assets/scenes/smoke.xml --snapshot-seconds 0.6 --camera demo
-
-# 在当前 shell 中配置 DEEPSEEK_API_KEY 后查询可用模型
-uv run --locked python scripts/inference/deepseek.py --list-models
-
-# 替换为上一步打印的 static_scene 输出目录
-uv run --locked python scripts/inference/deepseek.py \
-  --reference-dir /path/to/static_scene/run \
-  --reasoning-effort none --max-tokens 8192
-
-# 使用生成的 predicted.xml 和同一参考目录评估
-uv run --locked python scripts/evaluation/scene_xml.py \
-  --xml /path/to/reconstruction/run/predicted.xml \
-  --reference-dir /path/to/static_scene/run
+uv run --locked physspec-recon prepare --scene assets/scenes/smoke.xml \
+  --snapshot-seconds 0.6 --camera demo --output-dir outputs/example/case
 ```
 
-API 凭据只从环境变量 `DEEPSEEK_API_KEY` 读取，快捷入口 `bash scripts/inference/run_deepseek.sh` 也继承当前环境，不自动加载 shell 配置。默认模型为 `deepseek-flash`，可通过 `--model` 指定。
+MuJoCo 加载 `smoke.xml`，把仿真推进到 **0.6 秒**，将球、箱子和摆等物体在这一刻的位置和朝向固定下来，再从场景中名为 `demo` 的相机渲染一帧。生成的观测和参考分别保存在 `outputs/example/case/` 下的两个子目录中。
 
-此重建入口发送 RGB、深度预览、相机标定和 24×16 米制深度采样表，不发送参考 XML、物体标签或掩码。保存原始响应并直接提取 `predicted.xml`，不修改生成的元素或数值。
+- `input/` 是给重建方法的观测。可以打开 `rgb.png` 看相机拍到了什么。`depth_m.npy` 给出各有效像素沿光轴的深度（米），`camera.json` 给出相机内参和世界位姿。
+- `reference/` 是留给评估器的参考。`scene.xml` 保存这一刻带外观的静态场景，`foreground_mask.png` 标出可见的非平面物体。导出时对几何位姿、RGB 和深度的核对结果保存在 `case/validation.json`。
 
-评估先检查原始 XML 能否编译并保持静态，再另存统一相机、灯光和渲染设置的副本，计算轮廓 IoU、深度 MAE/RMSE 和 RGB MAE。单视角一致性不代表完整三维或动力学等价。此入口的 `camera.json`、`depth_preview.png` 与掩码格式不同于 v1.0 数据集，不能直接互换参考目录。
+### 2. `run` 根据观测预测场景 XML
+
+```bash
+uv run --locked physspec-recon run deepseek --input outputs/example/case/input \
+  --output-dir outputs/example/deepseek --options '{"reasoning_effort":"none","max_tokens":8192}'
+```
+
+`deepseek` 选择 `src/recon/methods/deepseek/pipeline.py`，运行前需在环境中设置 `DEEPSEEK_API_KEY`。方法从 `--input` 读取三个观测文件，将米制深度转成灰度预览和 24×16 的深度采样表，再连同 RGB 和相机标定发送给模型。`reasoning_effort="none"` 关闭该次请求的思考模式，`max_tokens=8192` 设置输出 token 上限。
+
+收到完整响应后，方法把模型给出的 MJCF 提取到 `outputs/example/deepseek/predicted.xml`，原始响应保存在同目录的 `response.json`。如果手头已有符合下表格式的标定 RGB-D，可以直接把观测目录传给 `--input`，从这一步开始。
+
+### 3. `evaluate` 用同一相机视角检验预测
+
+```bash
+uv run --locked physspec-recon evaluate --xml outputs/example/deepseek/predicted.xml \
+  --reference-dir outputs/example/case --output-dir outputs/example/score
+```
+
+`--xml` 指向第二步生成的预测。`--reference-dir` 要传第一步的 **`case/` 根目录**，因为评估器同时需要 `input/` 里的原始观测和 `reference/` 里的场景与前景掩码。
+
+评估器先用 MuJoCo 编译原始预测，并检查场景是否为零自由度、物体能否在至少 0.5 秒的仿真中保持静止。随后在一份评估副本中使用参考相机和光照，保留预测的物体几何，重新渲染 RGB 和深度。当前评估器支持由自包含的 MJCF 基本几何体组成的场景。
+
+在 `outputs/example/score/` 中，先看 `comparison.png` 对照原始观测与预测渲染，再看 `evaluation.json` 中的指标。前景轮廓 IoU 越高，说明物体在画面中覆盖的区域越吻合。在预测和参考都有有效深度的像素上，深度 MAE/RMSE 越低，说明这些表面离相机的距离越接近。RGB MAE 衡量颜色差异。这些指标描述的是这一个视角下的重建质量。
+
+### 方法输入与输出格式
+
+| 方法接口 | 文件 | 格式 |
+|---|---|---|
+| 输入 | `rgb.png` | 与深度对齐的 RGB PNG，尺寸为 W × H |
+| 输入 | `depth_m.npy` | H × W 的 float32 数组，数值为沿相机光轴的正深度，单位米，背景为 NaN |
+| 输入 | `camera.json` | `width`、`height`、3×3 内参 `K`、相机在世界中的位置 `position_world_m` 和 3×3 旋转 `rotation_camera_to_world` |
+| 输出 | `predicted.xml` | 一个独立的静态 MuJoCo MJCF 文档，根元素为 `<mujoco>` |
+
+像素中心从左上角 (0, 0) 起算，u 向右、v 向下。相机局部坐标 +X 向右、+Y 向上、−Z 向前，世界坐标 +Z 向上。给定正深度 d，相机坐标为 `[(u-cx)*d/fx, -(v-cy)*d/fy, -d]`，经 `rotation_camera_to_world` 旋转后加上 `position_world_m` 得到世界坐标。
+
+方法接收输入目录和空输出目录。历史单场景归档的平铺目录可直接传给 `--input` 或 `--reference-dir`。输入目录含有标签时，运行器只把表中的三个观测文件提供给方法。
+
+### 接入一个方法
+
+在 `src/recon/methods/<方法名>/pipeline.py` 中实现一个函数。命令行按目录名加载它，`--options` JSON 对象中的字段作为关键字参数原样传入。
+
+```python
+from pathlib import Path
+
+def run(input_dir: Path, output_dir: Path, **options) -> None:
+    # 在这里调用本方法的重建代码，得到 MJCF 文本
+    xml = reconstruct(input_dir, **options)
+    (output_dir / "predicted.xml").write_text(xml, encoding="utf-8")
+```
+
+其中 `reconstruct` 由方法实现。提示词、拟合、优化和中间文件都由各方法决定。Python 调用方可用 `recon.interface.run_method(method, input_dir, output_dir, **options)` 获得预测文件的路径。
+
+DeepSeek 默认模型为 `deepseek-flash`，可通过 `--options` 中的 `model` 字段指定其他模型。查询可用模型用 `uv run --locked python -m recon.methods.deepseek.pipeline --list-models`。
 
 ## 测试与实验归档
 

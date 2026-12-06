@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Send an RGB-D observation to DeepSeek and preserve its raw MJCF prediction.
 
 Credentials are read only from DEEPSEEK_API_KEY. This script never reads the
@@ -18,7 +17,10 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
-from physspec_data.paths import create_output_dir
+import numpy as np
+from PIL import Image
+
+from ...observation import depth_preview
 
 API_BASE = "https://api.deepseek.com"
 
@@ -47,18 +49,12 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build_prompt(reference):
-    import numpy as np
-
-    calibration = json.loads((reference / "camera.json").read_text())
+def build_prompt(calibration, depth):
     # Only observation/calibration fields enter the model request.
     keys = ("width", "height", "camera_name", "projection", "fovy_degrees", "K",
             "position_world_m", "rotation_camera_to_world", "world_up",
             "clip_near_m", "clip_far_m", "depth")
-    camera = {name: calibration[name] for name in keys}
-    depth = np.load(reference / "depth_m.npy", allow_pickle=False)
-    if depth.shape != (camera["height"], camera["width"]):
-        raise ValueError("Depth shape does not match camera calibration")
+    camera = {name: calibration[name] for name in keys if name in calibration}
     # Exact pixel samples, not fitted primitives or privileged object parameters.
     us = np.rint(np.linspace(0, depth.shape[1] - 1, 24)).astype(int)
     vs = np.rint(np.linspace(0, depth.shape[0] - 1, 16)).astype(int)
@@ -69,8 +65,16 @@ def build_prompt(reference):
         "name": "demo", "mode": "fixed",
         "pos": " ".join(f"{v:.12g}" for v in camera["position_world_m"]),
         "xyaxes": " ".join(f"{v:.12g}" for v in np.r_[rotation[:, 0], rotation[:, 1]]),
-        "fovy": str(camera["fovy_degrees"]),
     })
+    fx, fy = camera["K"][0][0], camera["K"][1][1]
+    dx = (camera["width"] - 1) / 2 - camera["K"][0][2]
+    dy = (camera["height"] - 1) / 2 - camera["K"][1][2]
+    if np.allclose([dx, dy, fx - fy], 0):
+        fovy = camera.get("fovy_degrees", np.degrees(2 * np.arctan(camera["height"] / (2 * fy))))
+        camera_node.set("fovy", str(fovy))
+    else:
+        camera_node.attrib.update(resolution=f"{camera['width']} {camera['height']}", sensorsize="1 1",
+                                  focalpixel=f"{fx} {fy}", principalpixel=f"{dx} {dy}")
     camera_xml = ET.tostring(camera_node, encoding="unicode")
     prompt = f"""Reconstruct the static 3D scene in the two supplied aligned images as a standalone MuJoCo MJCF XML document.
 
@@ -99,89 +103,96 @@ Sparse metric-depth samples (rows correspond to v_pixels, columns to u_pixels; n
     return prompt
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--reference-dir", type=Path,
-                        help="Archived static-scene observation directory; required unless --list-models")
-    parser.add_argument("--output-dir", type=Path, default=None,
-                        help="Empty output directory; default: outputs/YYYY-MM-DD/deepseek_reconstruction/HHMMSS_<effort>_<tokens> (Asia/Shanghai)")
-    parser.add_argument("--model", default="deepseek-flash")
-    parser.add_argument("--max-tokens", type=int, default=8192)
-    parser.add_argument("--reasoning-effort", choices=("none", "low", "high", "max"), default="none")
-    parser.add_argument("--list-models", action="store_true")
-    args = parser.parse_args()
-    if not args.list_models and args.reference_dir is None:
-        parser.error("--reference-dir is required unless --list-models is used")
+def api_key():
     key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not key:
-        raise SystemExit("DEEPSEEK_API_KEY is not set; source your configured shell rc first")
-    if args.list_models:
-        result = api_request("/models", key, timeout=30)
-        print(json.dumps({"model_ids": [m["id"] for m in result.get("data", [])]}, indent=2))
-        return
-    output = create_output_dir(args.output_dir, "deepseek_reconstruction",
-                               f"{args.reasoning_effort}_{args.max_tokens}")
-    reference = args.reference_dir.expanduser().resolve()
-    prompt = build_prompt(reference)
-    (output / "prompt.txt").write_text(prompt, encoding="utf-8")
+        raise RuntimeError("Set DEEPSEEK_API_KEY to use the DeepSeek API")
+    return key
+
+
+def run(input_dir: Path, output_dir: Path, *, model="deepseek-flash", max_tokens=8192,
+        reasoning_effort="none") -> None:
+    if reasoning_effort not in ("none", "low", "high", "max") or max_tokens <= 0:
+        raise ValueError("Expected a positive max_tokens and reasoning_effort in none/low/high/max")
+    key = api_key()
+    calibration = json.loads((input_dir / "camera.json").read_text())
+    depth = np.load(input_dir / "depth_m.npy", allow_pickle=False)
+    metadata = calibration.setdefault("depth", {})
+    if "preview" not in metadata:
+        values = depth[np.isfinite(depth)]
+        near = float(np.floor(values.min() * 10) / 10) if values.size else 0.0
+        far = float(np.ceil(values.max() * 10) / 10) if values.size else 1.0
+        metadata["preview"] = {"near_m": near, "far_m": max(far, near + 0.1),
+                               "near_value": 255, "far_value": 1, "invalid_value": 0,
+                               "encoding": "linear in optical-axis metres, clipped to range"}
+    preview = metadata["preview"]
+    preview_path = output_dir / "depth_preview.png"
+    Image.fromarray(depth_preview(depth, preview["near_m"], preview["far_m"])).save(preview_path)
+    prompt = build_prompt(calibration, depth)
+    (output_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
     content = [{"type": "text", "text": prompt}]
-    image_paths = [reference / "rgb.png", reference / "depth_preview.png"]
+    image_paths = [input_dir / "rgb.png", preview_path]
     for path in image_paths:
         data = base64.b64encode(path.read_bytes()).decode("ascii")
         content.append({"type": "image_url", "image_url": {
             "url": "data:image/png;base64," + data, "detail": "original"}})
     payload = {
-        "model": args.model,
+        "model": model,
         "messages": [{"role": "user", "content": content}],
-        "thinking": {"type": "disabled" if args.reasoning_effort == "none" else "enabled"},
-        "reasoning_effort": args.reasoning_effort,
-        "max_tokens": args.max_tokens, "stream": False,
+        "thinking": {"type": "disabled" if reasoning_effort == "none" else "enabled"},
+        "reasoning_effort": reasoning_effort,
+        "max_tokens": max_tokens, "stream": False,
     }
     manifest = {
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
-        "endpoint": API_BASE + "/chat/completions", "requested_model": args.model,
+        "endpoint": API_BASE + "/chat/completions", "requested_model": model,
         "thinking": payload["thinking"], "reasoning_effort": payload["reasoning_effort"],
-        "max_tokens": args.max_tokens,
-        "inputs": [{"file": str(path), "sha256": sha256(path)} for path in
-                   image_paths + [reference / "camera.json", reference / "depth_m.npy"]],
-        "prompt_sha256": sha256(output / "prompt.txt"),
+        "max_tokens": max_tokens,
+        "inputs": [{"file": str(path.resolve()), "sha256": sha256(path)} for path in
+                   image_paths + [input_dir / "camera.json", input_dir / "depth_m.npy"]],
+        "prompt_sha256": sha256(output_dir / "prompt.txt"),
         "model_input": "RGB + depth visualization + camera calibration + 24x16 sampled metric depth",
         "reference_xml_sent": False,
         "object_annotations_sent": False,
     }
-    save_json(output / "request_manifest.json", manifest)
+    save_json(output_dir / "request_manifest.json", manifest)
     started = time.monotonic()
-    print(json.dumps({"status": "requesting", "model": args.model, "images": len(image_paths),
-                      "output_dir": str(output)}), flush=True)
+    print(json.dumps({"status": "requesting", "model": model, "images": len(image_paths),
+                      "output_dir": str(output_dir)}), flush=True)
     try:
         result = api_request("/chat/completions", key, payload)
     except Exception as exc:
-        save_json(output / "api_error.json", {"error": str(exc).replace(key, "[REDACTED]"),
+        save_json(output_dir / "api_error.json", {"error": str(exc).replace(key, "[REDACTED]"),
                   "elapsed_seconds": time.monotonic() - started})
         raise
-    save_json(output / "response.json", result)
+    save_json(output_dir / "response.json", result)
     choice = result["choices"][0]
     message = choice["message"]
     text = message.get("content") or ""
-    (output / "response.txt").write_text(text, encoding="utf-8")
+    (output_dir / "response.txt").write_text(text, encoding="utf-8")
     if message.get("reasoning_content"):
-        (output / "model_reasoning.txt").write_text(message["reasoning_content"], encoding="utf-8")
+        (output_dir / "model_reasoning.txt").write_text(message["reasoning_content"], encoding="utf-8")
     match = re.search(r"<mujoco\b[^>]*>.*?</mujoco\s*>", text, re.DOTALL)
-    xml_path = output / "predicted.xml"
-    if match:
+    xml_path = output_dir / "predicted.xml"
+    complete = bool(match) and choice.get("finish_reason") == "stop"
+    if complete:
         xml_path.write_text(match.group(0) + "\n", encoding="utf-8")
     summary = {
         "response_id": result.get("id"), "returned_model": result.get("model"),
         "finish_reason": choice.get("finish_reason"), "usage": result.get("usage"),
         "elapsed_seconds": time.monotonic() - started,
-        "xml_extracted": bool(match), "xml_file": str(xml_path) if match else None,
+        "xml_extracted": complete, "xml_file": str(xml_path) if complete else None,
         "extraction": "Only strip surrounding prose/code fences; no XML content repair",
     }
-    save_json(output / "api_summary.json", summary)
+    save_json(output_dir / "api_summary.json", summary)
     print(json.dumps(summary, indent=2))
-    if not match or choice.get("finish_reason") != "stop":
-        raise SystemExit("Incomplete XML response; inspect preserved API artifacts")
+    if not complete:
+        raise ValueError("Incomplete XML response; inspect preserved API artifacts")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Query available DeepSeek models")
+    parser.add_argument("--list-models", action="store_true", required=True)
+    parser.parse_args()
+    result = api_request("/models", api_key(), timeout=30)
+    print(json.dumps({"model_ids": [m["id"] for m in result["data"]]}, indent=2))

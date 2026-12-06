@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "physspec-data"
-version = "1.0.0"
-description = "MuJoCo scenes to calibrated RGB-D and canonical MJCF training pairs"
+name = "physspec"
+version = "1.1.0"
+description = "RGB-D training data generation and static scene reconstruction with MuJoCo"
 requires-python = ">=3.11"
 dependencies = [
   "mujoco-core[rendering]==4.0.1",
@@ -16,7 +16,11 @@ dependencies = [
 ]
 
 [project.scripts]
-physspec-data = "physspec_data.cli:main"
+physspec-datagen = "datagen.cli:main"
+physspec-recon = "recon.__main__:main"
+physspec-data = "datagen.cli:main"
+physspec-scene = "recon.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["datagen", "datagen.*", "recon", "recon.*", "utils", "utils.*"]

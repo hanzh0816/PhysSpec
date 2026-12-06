@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Bake one MuJoCo simulation state into static MJCF and export calibrated RGB-D.
 
 Uses headless EGL by default. Only self-contained rigid-body MJCF is supported;
@@ -8,26 +7,22 @@ https://mujoco.readthedocs.io/en/stable/XMLreference.html#body-camera
 https://github.com/google-deepmind/mujoco/blob/main/python/mujoco/rendering/classic/renderer.py
 """
 
-import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
-import sys
 import tempfile
 import traceback
 import xml.etree.ElementTree as ET
 
-from physspec_data.paths import create_output_dir
+from utils.paths import PROJECT_ROOT, create_output_dir
 
-os.environ.setdefault("MUJOCO_GL", "egl")
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+from .observation import render_rgbd
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_arguments(parser):
     parser.add_argument("--scene", type=Path, default=PROJECT_ROOT / "assets/scenes/smoke.xml")
     parser.add_argument("--output-dir", type=Path, default=None,
                         help="Empty output directory; default: outputs/YYYY-MM-DD/static_scene/HHMMSS_<scene> (Asia/Shanghai)")
@@ -38,15 +33,16 @@ def parse_args():
     parser.add_argument("--camera", default="demo")
     parser.add_argument("--preview-near-m", type=float, default=None)
     parser.add_argument("--preview-far-m", type=float, default=None)
-    args = parser.parse_args()
+
+
+def validate_args(args):
     if not math.isfinite(args.snapshot_seconds) or args.snapshot_seconds < 0:
-        parser.error("--snapshot-seconds must be finite and nonnegative")
+        raise ValueError("--snapshot-seconds must be finite and nonnegative")
     if min(args.width, args.height, args.static_steps) <= 0:
-        parser.error("dimensions and --static-steps must be positive")
+        raise ValueError("dimensions and --static-steps must be positive")
     for value in (args.preview_near_m, args.preview_far_m):
         if value is not None and (not math.isfinite(value) or value <= 0):
-            parser.error("preview depths must be finite and positive")
-    return args
+            raise ValueError("preview depths must be finite and positive")
 
 
 def numbers(values):
@@ -156,40 +152,6 @@ def bake_static_xml(model, data, destination):
     return {"removed_sections": removed_sections, "baked_bodies": len(bodies), "method": "runtime world poses converted to parent-relative pos/quat; all joints removed"}
 
 
-def render_rgbd(model, data, args):
-    import mujoco
-    import numpy as np
-
-    model.vis.global_.offwidth = args.width
-    model.vis.global_.offheight = args.height
-    with mujoco.Renderer(model, height=args.height, width=args.width) as renderer:
-        renderer.update_scene(data, camera=args.camera)
-        rgb = renderer.render().copy()
-        renderer.enable_depth_rendering()
-        renderer.update_scene(data, camera=args.camera)
-        depth = renderer.render().copy()
-        renderer.disable_depth_rendering()
-        renderer.enable_segmentation_rendering()
-        renderer.update_scene(data, camera=args.camera)
-        segmentation = renderer.render().copy()
-        renderer.disable_segmentation_rendering()
-        from OpenGL import GL
-        opengl = {
-            label: (GL.glGetString(token) or b"").decode("utf-8", errors="replace")
-            for label, token in (("vendor", GL.GL_VENDOR), ("renderer", GL.GL_RENDERER), ("version", GL.GL_VERSION))
-        }
-        if renderer.scene.camera[0].orthographic:
-            raise ValueError("Calibration export currently supports perspective cameras only")
-    if np.any(model.cam_sensorsize[model.camera(args.camera).id] != 0):
-        raise ValueError("Calibration export currently expects a fovy camera without explicit sensorsize")
-    far = float(model.vis.map.zfar * model.stat.extent)
-    valid = ((segmentation[..., 0] >= 0) & (segmentation[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM))
-             & np.isfinite(depth) & (depth > 0) & (depth < far * (1 - 1e-6)))
-    foreground = np.zeros(valid.shape, dtype=bool)
-    foreground[valid] = model.geom_type[segmentation[..., 0][valid]] != int(mujoco.mjtGeom.mjGEOM_PLANE)
-    return rgb, depth, valid, foreground, opengl
-
-
 def camera_metadata(model, data, args, preview_near, preview_far):
     import mujoco
     import numpy as np
@@ -219,37 +181,38 @@ def camera_metadata(model, data, args, preview_near, preview_far):
         "depth": {
             "quantity": "optical_axis_z", "unit": "m", "float32_background": "NaN",
             "meaning": "positive distance along camera forward axis; not Euclidean range",
-            "uint16_unit": "mm", "uint16_invalid": 0, "uint16_max_depth_m": 65.535,
-            "uint16_encoding": "round(1000 * depth_m); values outside [1,65535] mm become 0",
             "preview": {"near_m": preview_near, "far_m": preview_far, "near_value": 255,
                         "far_value": 1, "invalid_value": 0,
                         "encoding": "valid pixels: round(1 + 254 * clip((far_m-depth_m)/(far_m-near_m),0,1)); background=0"},
-            "valid_mask": "visible geom with finite positive depth strictly inside far clip; mask pixels 255=valid,0=invalid",
-            "foreground_mask": "valid pixels on non-plane geoms; for evaluation only, not a model input",
         },
     }
 
 
 def run(args, report):
+    os.environ.setdefault("MUJOCO_GL", "egl")
     import imageio.v2 as imageio
     import mujoco
     import numpy as np
 
     scene_path = args.scene.expanduser().resolve()
     output = args.output_dir
+    (output / "input").mkdir()
+    (output / "reference").mkdir()
     artifacts = {key: str(output / filename) for key, filename in {
-        "xml": "scene.xml", "rgb": "rgb.png", "depth_m": "depth_m.npy",
-        "depth_mm": "depth_mm.png", "depth_preview": "depth_preview.png",
-        "valid_mask": "valid_mask.png", "foreground_mask": "foreground_mask.png",
-        "camera": "camera.json", "validation": "validation.json",
+        "rgb": "input/rgb.png", "depth_m": "input/depth_m.npy", "camera": "input/camera.json",
+        "xml": "reference/scene.xml", "foreground_mask": "reference/foreground_mask.png",
+        "validation": "validation.json",
     }.items()}
     report.update({"source_scene": str(scene_path), "source_sha256": sha256(scene_path),
                    "mujoco_version": mujoco.__version__, "numpy_version": np.__version__,
                    "backend": os.environ["MUJOCO_GL"], "artifacts": artifacts,
                    "requested_snapshot_seconds": args.snapshot_seconds})
     model = mujoco.MjModel.from_xml_path(str(scene_path))
-    model.vis.global_.offwidth = args.width
-    model.vis.global_.offheight = args.height
+    model.vis.global_.offwidth, model.vis.global_.offheight = args.width, args.height
+    camera = model.camera(args.camera)
+    if (model.cam_projection[camera.id] != mujoco.mjtProjection.mjPROJ_PERSPECTIVE
+            or np.any(model.cam_sensorsize[camera.id] != 0)):
+        raise ValueError("Snapshot export expects a perspective fovy camera without explicit sensorsize")
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     steps = 0
@@ -263,11 +226,14 @@ def run(args, report):
     report.update({"actual_snapshot_seconds": float(data.time), "simulation_steps": steps,
                    "source_model": {key: int(getattr(model, key)) for key in ("nq", "nv", "nbody", "ngeom")}})
     report["export"] = bake_static_xml(model, data, Path(artifacts["xml"]))
-    source_rgb, source_depth, source_valid, _, source_gl = render_rgbd(model, data, args)
+    source_rgb, source_depth, source_valid, _, source_gl = render_rgbd(
+        model, data, args.camera, args.width, args.height, max_depth=model.vis.map.zfar * model.stat.extent * (1 - 1e-6))
     static_model = mujoco.MjModel.from_xml_path(artifacts["xml"])
     static_data = mujoco.MjData(static_model)
     mujoco.mj_forward(static_model, static_data)
-    rgb, depth, valid, foreground, opengl = render_rgbd(static_model, static_data, args)
+    rgb, depth, valid, foreground, opengl = render_rgbd(
+        static_model, static_data, args.camera, args.width, args.height,
+        max_depth=static_model.vis.map.zfar * static_model.stat.extent * (1 - 1e-6))
     if not np.any(valid):
         raise RuntimeError("No valid depth pixels in rendered scene")
     report["opengl"] = opengl
@@ -278,19 +244,8 @@ def run(args, report):
     if preview_far <= preview_near:
         raise ValueError("Depth preview far plane must exceed near plane")
     depth_m = np.where(valid, depth, np.nan).astype(np.float32)
-    depth_mm = np.zeros(depth.shape, dtype=np.uint16)
-    rounded_mm = np.rint(values.astype(np.float64) * 1000)
-    encodable = (rounded_mm >= 1) & (rounded_mm <= 65535)
-    valid_mm = np.zeros(rounded_mm.shape, dtype=np.uint16)
-    valid_mm[encodable] = rounded_mm[encodable].astype(np.uint16)
-    depth_mm[valid] = valid_mm
-    preview = np.zeros(depth.shape, dtype=np.uint8)
-    preview[valid] = np.rint(1 + 254 * np.clip((preview_far - values) / (preview_far - preview_near), 0, 1)).astype(np.uint8)
     imageio.imwrite(artifacts["rgb"], rgb)
     np.save(artifacts["depth_m"], depth_m)
-    imageio.imwrite(artifacts["depth_mm"], depth_mm)
-    imageio.imwrite(artifacts["depth_preview"], preview)
-    imageio.imwrite(artifacts["valid_mask"], valid.astype(np.uint8) * 255)
     imageio.imwrite(artifacts["foreground_mask"], foreground.astype(np.uint8) * 255)
     write_json(Path(artifacts["camera"]), camera_metadata(static_model, static_data, args, preview_near, preview_far))
 
@@ -332,7 +287,6 @@ def run(args, report):
         "finite_rendered_depth": bool(np.isfinite(depth).all()),
         "nonblank_rgb": float(rgb.std()) > 2,
         "foreground_visible": bool(np.any(foreground)),
-        "depth_png_roundtrip": bool(np.array_equal(imageio.imread(artifacts["depth_mm"]), depth_mm)),
         "depth_npy_roundtrip": bool(np.array_equal(np.load(artifacts["depth_m"]), depth_m, equal_nan=True)),
     }
     report.update({"static_model": {key: int(getattr(static_model, key)) for key in ("nq", "nv", "njnt", "nmocap", "nbody", "ngeom")},
@@ -342,15 +296,15 @@ def run(args, report):
                              "raw_finite_fraction": float(np.isfinite(depth).mean()), "valid_pixels": int(valid.sum()),
                              "valid_fraction": float(valid.mean()), "foreground_pixels": int(foreground.sum()),
                              "min_m": float(values.min()), "max_m": float(values.max()),
-                             "median_m": float(np.median(values)), "uint16_out_of_range_pixels": int((~encodable).sum()),
+                             "median_m": float(np.median(values)),
                              "preview_near_m": preview_near, "preview_far_m": preview_far}})
     failures = [name for name, passed in checks.items() if not passed]
     if failures:
         raise RuntimeError("Static-scene validation failed: " + ", ".join(failures))
 
 
-def main():
-    args = parse_args()
+def main(args):
+    validate_args(args)
     args.output_dir = create_output_dir(args.output_dir, "static_scene", args.scene.stem)
     report = {"success": False, "created_at_utc": datetime.now(timezone.utc).isoformat()}
     report_path = args.output_dir / "validation.json"
@@ -364,7 +318,3 @@ def main():
         write_json(report_path, report)
     print(json.dumps({"success": report["success"], "validation": str(report_path), "artifacts": report.get("artifacts", {})}, indent=2))
     return 0 if report["success"] else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

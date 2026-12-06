@@ -7,11 +7,10 @@ import math
 import os
 from pathlib import Path
 
-from physspec_data.paths import create_output_dir
+from utils.paths import PROJECT_ROOT, create_output_dir
 
 # MuJoCo selects the rendering backend when imported; allow an OSMesa override.
 os.environ.setdefault("MUJOCO_GL", "egl")
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def parse_args():

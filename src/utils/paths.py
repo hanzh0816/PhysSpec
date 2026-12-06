@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 from zoneinfo import ZoneInfo
 
-OUTPUT_ROOT = Path(__file__).resolve().parents[2] / "outputs"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+OUTPUT_ROOT = PROJECT_ROOT / "outputs"
 OUTPUT_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 

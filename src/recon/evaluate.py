@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Compile a predicted static MJCF, then compare calibrated RGB/depth renders.
 
 The input XML is compiled unchanged. A separate evaluation_scene.xml copies only
@@ -6,7 +5,6 @@ reference cameras, lights, visual settings and statistic (clipping/shadow scale)
 No reference geometry, materials, textures, body poses or physics are copied.
 """
 
-import argparse
 import copy
 from datetime import datetime, timezone
 import hashlib
@@ -14,23 +12,20 @@ import json
 import math
 import os
 from pathlib import Path
-import sys
 import traceback
 import xml.etree.ElementTree as ET
 
-from physspec_data.paths import create_output_dir
+from utils.paths import create_output_dir
 
-os.environ.setdefault("MUJOCO_GL", "egl")
+from .observation import depth_preview, render_rgbd
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_arguments(parser):
     parser.add_argument("--xml", required=True, type=Path)
     parser.add_argument("--reference-dir", type=Path, required=True,
-                        help="Archived static-scene observation directory")
+                        help="Prepared scene root (or an archived flat reference directory)")
     parser.add_argument("--output-dir", type=Path, default=None,
                         help="Empty output directory; default: outputs/YYYY-MM-DD/evaluation/HHMMSS_<source-run> (Asia/Shanghai)")
-    return parser.parse_args()
 
 
 def inspect_xml(path):
@@ -140,31 +135,6 @@ def make_calibrated_xml(raw_root, reference_root, output_path):
     }
 
 
-def render(model, camera_name, width, height, mujoco, np):
-    model.vis.global_.offwidth = width
-    model.vis.global_.offheight = height
-    data = mujoco.MjData(model)
-    mujoco.mj_forward(model, data)
-    with mujoco.Renderer(model, height=height, width=width) as renderer:
-        renderer.update_scene(data, camera=camera_name)
-        rgb = renderer.render().copy()
-        renderer.enable_depth_rendering()
-        depth = renderer.render().copy().astype(np.float32)
-        renderer.disable_depth_rendering()
-        renderer.enable_segmentation_rendering()
-        segmentation = renderer.render().copy()
-    geom_ids = segmentation[..., 0]
-    is_geom = ((segmentation[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM))
-               & (geom_ids >= 0) & (geom_ids < model.ngeom))
-    valid = is_geom & np.isfinite(depth) & (depth > 0)
-    foreground = np.zeros_like(valid)
-    if model.ngeom:
-        foreground[is_geom] = model.geom_type[geom_ids[is_geom]] != int(mujoco.mjtGeom.mjGEOM_PLANE)
-    foreground &= valid
-    depth[~valid] = np.nan
-    return rgb, depth, valid, foreground
-
-
 def verify_geometry_unchanged(original, calibrated, mujoco, np):
     checks = {name: getattr(original, name) == getattr(calibrated, name)
               for name in ("nbody", "ngeom", "nq", "nv", "nmat", "ntex")}
@@ -182,15 +152,6 @@ def verify_geometry_unchanged(original, calibrated, mujoco, np):
         raise RuntimeError("Render calibration unexpectedly changed predicted geometry: "
                            + ", ".join(name for name, value in checks.items() if not value))
     return checks
-
-
-def depth_preview(depth, valid, near, far, np):
-    if not 0 < near < far:
-        raise ValueError("Invalid depth preview range")
-    result = np.zeros(depth.shape, dtype=np.uint8)
-    result[valid] = np.round(255 - 254 * np.clip(
-        (depth[valid] - near) / (far - near), 0, 1)).astype(np.uint8)
-    return result
 
 
 def masked_depth_metrics(predicted, reference, mask, np):
@@ -220,6 +181,7 @@ def write_comparison(reference_rgb, predicted_rgb, reference_depth_preview,
 
 
 def run(args, report):
+    os.environ.setdefault("MUJOCO_GL", "egl")
     import mujoco
     import numpy as np
     from PIL import Image, ImageDraw
@@ -237,17 +199,23 @@ def run(args, report):
     report["raw_static_check"] = check_static(model, mujoco, np)
 
     report["phase"] = "reference_loading"
-    camera = json.loads((args.reference_dir / "camera.json").read_text(encoding="utf-8"))
+    # Earlier archives stored observations and reference files in a single directory.
+    if (args.reference_dir / "input").is_dir():
+        observation = args.reference_dir / "input"
+        reference = args.reference_dir / "reference"
+    else:
+        observation = reference = args.reference_dir
+    camera = json.loads((observation / "camera.json").read_text(encoding="utf-8"))
     width, height = int(camera["width"]), int(camera["height"])
-    reference_rgb = np.asarray(Image.open(args.reference_dir / "rgb.png").convert("RGB"))
-    reference_depth = np.load(args.reference_dir / "depth_m.npy", allow_pickle=False)
-    reference_foreground = np.asarray(Image.open(args.reference_dir / "foreground_mask.png").convert("L")) > 0
+    reference_rgb = np.asarray(Image.open(observation / "rgb.png").convert("RGB"))
+    reference_depth = np.load(observation / "depth_m.npy", allow_pickle=False)
+    reference_foreground = np.asarray(Image.open(reference / "foreground_mask.png").convert("L")) > 0
     if (reference_rgb.shape != (height, width, 3) or reference_depth.shape != (height, width)
             or reference_foreground.shape != (height, width)):
         raise ValueError("Reference image/depth/mask shapes disagree with camera.json")
     reference_valid = np.isfinite(reference_depth) & (reference_depth > 0)
     reference_foreground &= reference_valid
-    reference_root, reference_digest = inspect_xml(args.reference_dir / "scene.xml")
+    reference_root, reference_digest = inspect_xml(reference / "scene.xml")
     report["reference"] = {"directory": str(args.reference_dir), "xml_sha256": reference_digest,
                            "camera_name": camera["camera_name"], "resolution": [width, height]}
 
@@ -257,12 +225,14 @@ def run(args, report):
     evaluation_model = mujoco.MjModel.from_xml_path(str(evaluation_xml))
     report["calibration_override"]["geometry_preservation_checks"] = verify_geometry_unchanged(
         model, evaluation_model, mujoco, np)
-    rgb, depth, valid, foreground = render(
-        evaluation_model, camera["camera_name"], width, height, mujoco, np)
+    data = mujoco.MjData(evaluation_model)
+    mujoco.mj_forward(evaluation_model, data)
+    rgb, depth, valid, foreground, _ = render_rgbd(evaluation_model, data, camera["camera_name"], width, height)
+    depth[~valid] = np.nan
     preview_settings = camera["depth"]["preview"]
     near, far = float(preview_settings["near_m"]), float(preview_settings["far_m"])
-    predicted_preview = depth_preview(depth, valid, near, far, np)
-    reference_preview = depth_preview(reference_depth, reference_valid, near, far, np)
+    predicted_preview = depth_preview(depth, near, far)
+    reference_preview = depth_preview(reference_depth, near, far)
     paths = {name: args.output_dir / filename for name, filename in {
         "rgb": "rgb.png", "depth_m": "depth_m.npy", "depth_preview": "depth_preview.png",
         "valid_mask": "valid_mask.png", "foreground_mask": "foreground_mask.png",
@@ -315,8 +285,7 @@ def run(args, report):
         report["error"] = "Original XML compiled and was rendered, but failed the static-scene requirement"
 
 
-def main():
-    args = parse_args()
+def main(args):
     args.xml = args.xml.expanduser().resolve()
     args.reference_dir = args.reference_dir.expanduser().resolve()
     args.output_dir = create_output_dir(args.output_dir, "evaluation", args.xml.parent.name)
@@ -335,7 +304,3 @@ def main():
     print(json.dumps({"success": report["success"], "phase": report.get("phase"),
                       "evaluation": str(report_path), "artifacts": report.get("artifacts", {})}, indent=2))
     return 0 if report["success"] else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

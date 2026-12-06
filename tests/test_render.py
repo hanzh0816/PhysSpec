@@ -9,7 +9,7 @@ import mujoco
 import numpy as np
 from PIL import Image
 
-from physspec_data.render import Renderer, orbit_camera, save_observation
+from datagen.render import Renderer, orbit_camera, save_observation
 
 
 def model_and_data(camera_attributes='fovy="50"'):

@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def main():
-    parser = argparse.ArgumentParser(description="PhysSpec data pipeline v1.0")
+    parser = argparse.ArgumentParser(description="PhysSpec data pipeline: nested static MJCF")
     parser.add_argument("--gl", choices=["egl", "osmesa", "glfw"],
                         default=os.environ.get("MUJOCO_GL", "egl"))
     sub = parser.add_subparsers(dest="command", required=True)
@@ -32,7 +32,7 @@ def main():
     check.add_argument("--render-limit", type=int, default=16)
     args = parser.parse_args()
     os.environ["MUJOCO_GL"] = args.gl
-    from .dataset import build_dataset, load_config, pack_dataset
+    from .build import build_dataset, load_config, pack_dataset
 
     if args.command == "generate":
         build_dataset(load_config(args.config), args.output, args.workers)

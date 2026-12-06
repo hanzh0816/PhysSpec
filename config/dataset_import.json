@@ -19,13 +19,6 @@
       "split": "train",
       "snapshot_times": [0.0, 0.6],
       "cameras": ["demo"]
-    },
-    {
-      "path": "../assets/scenes/import_assets/scene.xml",
-      "group": "mesh_heightfield",
-      "split": "test",
-      "snapshot_times": [0.1],
-      "cameras": ["front"]
     }
   ]
 }
