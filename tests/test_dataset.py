@@ -6,36 +6,16 @@ import shutil
 import tempfile
 import unittest
 
-import mujoco
-import numpy as np
-
 from datagen import __version__
 from datagen.build import DEFAULTS, build_dataset, pack_dataset, read_jsonl, scene_jobs
 from datagen.check import check_dataset, load_label
 
 
 class DatasetTest(unittest.TestCase):
-    def assert_object_mapping(self, path, objects, source, geom_ids):
+    def assert_flat_label(self, path, geom_count):
         model = load_label(path)
-        data = mujoco.MjData(model)
-        mujoco.mj_forward(model, data)
-        self.assertEqual(model.nbody - 1, len(objects))
-        mapped = []
-        for obj in objects:
-            body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, obj["name"])
-            self.assertGreater(body_id, 0)
-            parent_id = model.body_parentid[body_id]
-            parent = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, parent_id)
-            self.assertEqual(obj["parent"], parent)
-            np.testing.assert_allclose(data.xpos[body_id], obj["origin_world_m"], atol=1e-9)
-            self.assertEqual(model.body_geomnum[body_id], len(obj["geom_ids"]))
-            self.assertIn(obj["relation"], {"world", "source", "contact", "ancestor"})
-            for geom_id in obj["geom_ids"]:
-                self.assertEqual(source.geom_bodyid[geom_id], obj["source_body_id"])
-            mapped.extend(obj["geom_ids"])
-        finite_ids = [geom_id for geom_id in geom_ids
-                      if source.geom_type[geom_id] != mujoco.mjtGeom.mjGEOM_PLANE]
-        self.assertCountEqual(mapped, finite_ids)
+        self.assertEqual((model.nbody, model.nq, model.nv), (1, 0, 0))
+        self.assertEqual(model.ngeom, geom_count)
 
     def test_snapshot_group_split(self):
         config = DEFAULTS | {"families": ["primitives", "stairs"], "scenes_per_family": 10,
@@ -64,24 +44,24 @@ class DatasetTest(unittest.TestCase):
             for record in records:
                 scene_dir = output / "scenes" / record["scene_id"]
                 scene = json.loads((scene_dir / "scene.json").read_text())
-                source_model = mujoco.MjModel.from_xml_path(str(scene_dir / "source.xml"))
-                self.assertTrue(any(obj["parent"] != "world" for obj in scene["objects"]))
-                self.assert_object_mapping(scene_dir / "scene.xml", scene["objects"],
-                                           source_model, range(source_model.ngeom))
+                self.assertNotIn("objects", scene)
+                self.assertNotIn("objects", record)
+                self.assert_flat_label(scene_dir / "scene.xml", len(scene["geoms"]))
                 view_dir = output / record["directory"]
-                self.assert_object_mapping(view_dir / "target.xml", record["objects"],
-                                           source_model, record["target_geom_ids"])
+                self.assert_flat_label(view_dir / "target.xml", len(record["target_geom_ids"]))
                 sample = json.loads((view_dir / "sample.json").read_text())
-                self.assertEqual(sample["objects"], record["objects"])
+                self.assertEqual(sample, record)
             source = read_jsonl(output / "train.jsonl")[0]
             user = source["messages"][0]["content"]
             self.assertIn("range_m", user)
             self.assertNotIn("source_name", user)
             self.assertNotIn("source_body_id", user)
             self.assertNotIn("origin_world_m", user)
-            self.assertNotIn("<mujoco", user)
-            self.assertIn("body pos 相对父 body 原点", user)
-            self.assertIn("geom pos 相对所属 body 原点", user)
+            self.assertNotIn(source["messages"][1]["content"], user)
+            self.assertNotIn("<geom", user)
+            self.assertIn('<mujoco model="static_scene">', user)
+            self.assertIn("所有 geom 直接放在 worldbody 下", user)
+            self.assertIn("geom pos 为世界位置", user)
             self.assertIn("只允许 plane、sphere、capsule、cylinder、ellipsoid、box 六种基本体", user)
             self.assertRegex(user, r"不输出[^。]*asset")
             moved = root / "moved"
@@ -90,52 +70,59 @@ class DatasetTest(unittest.TestCase):
             self.assertTrue(all(Path(p).is_file() for row in read_jsonl(moved / "train.jsonl") for p in row["images"]))
             self.assertEqual(json.loads((moved / "summary.json").read_text())["groups"], 6)
 
-    def test_label_structure_requires_nested_static_objects(self):
-        geom = '<geom name="g0001" type="sphere" pos="0 0 .2" quat="1 0 0 0" size=".2"/>'
-        child = f'<body name="b0001" pos=".3 0 .4">{geom}</body>'
-        box = '<geom name="g0000" type="box" pos="0 0 .2" quat="1 0 0 0" size=".5 .5 .2"/>'
-        parent = f'<body name="b0000" pos="1 2 0">{box}{child}</body>'
-        plane = '<geom name="floor" type="plane" pos="0 0 0" quat="1 0 0 0" size="4 4 .1"/>'
-        valid = f'<mujoco><worldbody>{plane}{parent}</worldbody></mujoco>'
+    def test_label_structure_requires_flat_static_primitives(self):
+        primitives = {"plane": "4 4 .1", "box": ".5 .5 .2", "capsule": ".1 .2",
+                      "cylinder": ".1 .2", "ellipsoid": ".1 .2 .3", "sphere": ".2"}
+        geoms = [f'<geom name="g{i:04d}" type="{kind}" pos="{i} 0 .2" '
+                 f'quat="1 0 0 0" size="{size}"/>'
+                 for i, (kind, size) in enumerate(primitives.items())]
+        valid = f'<mujoco model="static_scene"><worldbody>{"".join(geoms)}</worldbody></mujoco>'
+        sphere = geoms[-1]
         invalid_labels = {
             "asset": (valid.replace("<worldbody>", '<asset><material name="red"/></asset><worldbody>'),
                       "Training XML must contain only"),
-            "flat_sphere": (f'<mujoco><worldbody>{geom}</worldbody></mujoco>',
-                            "Invalid geom placement/type"),
-            "joint": (valid.replace(child, child.replace(geom, '<joint type="hinge"/>' + geom)),
-                      "Training XML only allows body/geom"),
-            "body_orientation": (valid.replace('name="b0001"', 'name="b0001" quat="1 0 0 0"'),
-                                 "Noncanonical body attributes"),
-            "appearance": (valid.replace('name="g0001"', 'name="g0001" rgba="1 0 0 1"'),
+            "body": (valid.replace(sphere, f'<body name="object" pos="1 0 0">{sphere}</body>'),
+                     "Training XML only allows geom directly under worldbody"),
+            "joint": (valid.replace(sphere, '<joint type="hinge"/>' + sphere),
+                      "Training XML only allows geom directly under worldbody"),
+            "mesh": (valid.replace('type="sphere"', 'type="mesh"'), "Invalid primitive geom"),
+            "hfield": (valid.replace('type="sphere"', 'type="hfield"'), "Invalid primitive geom"),
+            "appearance": (valid.replace('name="g0005"', 'name="g0005" rgba="1 0 0 1"'),
                            "Noncanonical geom attributes"),
-            "nested_plane": (valid.replace(geom, plane), "Invalid geom placement/type"),
-            "empty_parent": (valid.replace(box, ""), "Object body must contain its own geom"),
+            "material": (valid.replace('name="g0005"', 'name="g0005" material="red"'),
+                         "Noncanonical geom attributes"),
+            "mass": (valid.replace('name="g0005"', 'name="g0005" mass="1"'),
+                     "Noncanonical geom attributes"),
+            "nested_geom": (valid.replace(sphere, sphere.replace('/>', f'>{geoms[0]}</geom>')),
+                            "Invalid primitive geom"),
         }
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "label.xml"
             path.write_text(valid)
-            model = load_label(path)
-            self.assertEqual((model.ngeom, model.nbody, model.nq), (3, 3, 0))
+            self.assert_flat_label(path, len(primitives))
             for tag, (xml, message) in invalid_labels.items():
                 with self.subTest(tag=tag):
                     path.write_text(xml)
                     with self.assertRaisesRegex(ValueError, message):
                         load_label(path)
 
-    def test_repack_rejects_old_version_before_overwriting_conversations(self):
+    def test_dataset_commands_reject_other_versions_before_writing(self):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp)
-            original = b'{"messages": [{"role": "assistant", "content": "old flat XML"}]}\n'
-            (output / "train.jsonl").write_bytes(original)
-            for version in (None, "1.0.0"):
-                with self.subTest(version=version):
-                    config = {} if version is None else {"pipeline_version": version}
-                    (output / "config.json").write_text(json.dumps(config))
-                    with self.assertRaisesRegex(ValueError, "regenerate"):
-                        pack_dataset(output)
-                    self.assertEqual((output / "train.jsonl").read_bytes(), original)
-                    self.assertFalse((output / "val.jsonl").exists())
-                    self.assertFalse((output / "test.jsonl").exists())
+            originals = {"train.jsonl": b'{"messages": [{"role": "assistant", "content": "archived XML"}]}\n',
+                         "val.jsonl": b"old validation manifest\n", "test.jsonl": b"old test manifest\n",
+                         "check.json": b'{"archived_report": true}\n'}
+            for filename, content in originals.items():
+                (output / filename).write_bytes(content)
+            for version in (None, "1.0.0", "1.1.0"):
+                config = {} if version is None else {"pipeline_version": version}
+                (output / "config.json").write_text(json.dumps(config))
+                for action in (pack_dataset, check_dataset):
+                    with self.subTest(version=version, action=action.__name__):
+                        with self.assertRaisesRegex(ValueError, "regenerate"):
+                            action(output)
+                        for filename, content in originals.items():
+                            self.assertEqual((output / filename).read_bytes(), content)
 
     def test_import_at_multiple_times(self):
         scene = Path(__file__).resolve().parents[1] / "assets/scenes/smoke.xml"

@@ -8,34 +8,26 @@ import mujoco
 import numpy as np
 from PIL import Image
 
-from .build import read_jsonl, write_json
+from .build import read_jsonl, require_dataset_version, write_json
 from .render import Renderer
 
 
 def load_label(path):
-    """Load the nested, primitive-only training XML contract."""
+    """Load flat, primitive-only training XML without appearance or assets."""
     root = ET.parse(path).getroot()
     if root.tag != "mujoco" or set(root.attrib) - {"model"} or [node.tag for node in root] != ["worldbody"]:
         raise ValueError(f"Training XML must contain only <mujoco><worldbody>: {path}")
-    finite = {"sphere", "capsule", "cylinder", "ellipsoid", "box"}
-    def check(node):
-        allowed = {"name", "pos"} if node.tag == "body" else set()
-        if set(node.attrib) - allowed:
-            raise ValueError(f"Noncanonical {node.tag} attributes in training XML: {path}")
-        if node.tag == "body" and not any(child.tag == "geom" for child in node):
-            raise ValueError(f"Object body must contain its own geom: {path}")
-        for child in node:
-            if child.tag == "body":
-                check(child)
-            elif child.tag == "geom":
-                kinds = {"plane"} if node.tag == "worldbody" else finite
-                if len(child) or child.get("type") not in kinds:
-                    raise ValueError(f"Invalid geom placement/type in training XML: {path}")
-                if set(child.attrib) - {"name", "type", "pos", "quat", "size"}:
-                    raise ValueError(f"Noncanonical geom attributes in training XML: {path}")
-            else:
-                raise ValueError(f"Training XML only allows body/geom, got {child.tag}: {path}")
-    check(root[0])
+    world = root[0]
+    if world.attrib:
+        raise ValueError(f"Noncanonical worldbody attributes in training XML: {path}")
+    kinds = {"plane", "sphere", "capsule", "cylinder", "ellipsoid", "box"}
+    for geom in world:
+        if geom.tag != "geom":
+            raise ValueError(f"Training XML only allows geom directly under worldbody, got {geom.tag}: {path}")
+        if len(geom) or geom.get("type") not in kinds:
+            raise ValueError(f"Invalid primitive geom in training XML: {path}")
+        if set(geom.attrib) - {"name", "type", "pos", "quat", "size"}:
+            raise ValueError(f"Noncanonical geom attributes in training XML: {path}")
     return mujoco.MjModel.from_xml_path(str(path))
 
 
@@ -52,6 +44,7 @@ def interior_pixels(ids):
 
 def check_dataset(output, render_limit=16):
     output = Path(output).resolve()
+    require_dataset_version(output)
     records = read_jsonl(output / "samples.jsonl")
     groups = {}
     for record in records:
@@ -63,7 +56,7 @@ def check_dataset(output, render_limit=16):
         assert model.nq == model.nv == 0
         scene = json.loads((directory / "scene.json").read_text())
         assert model.ngeom == len(scene["geoms"])
-        assert model.nbody - 1 == len(scene["objects"])
+        assert model.nbody == 1
     for split in ("train", "val", "test"):
         conversations = read_jsonl(output / f"{split}.jsonl")
         split_records = [r for r in records if r["split"] == split]
@@ -80,7 +73,7 @@ def check_dataset(output, render_limit=16):
         model = load_label(directory / "target.xml")
         assert model.nq == model.nv == 0, record["id"]
         assert model.ngeom == len(record["target_geom_ids"]), record["id"]
-        assert model.nbody - 1 == len(record["objects"]), record["id"]
+        assert model.nbody == 1, record["id"]
         camera = json.loads((directory / "camera.json").read_text())
         depth = np.load(directory / "depth_m.npy")
         shape = (camera["height"], camera["width"])

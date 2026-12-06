@@ -1,6 +1,22 @@
 # PhysSpec
 
-面向极简可执行物理场景描述子的研究项目。当前提供 MuJoCo 场景生成、RGB-D 与静态 XML 导出、VLM 重建和重渲染评估。数据管线 v1.1 制备 `RGB + 深度图 + 相机标定 → 静态 MJCF XML` 训练对，支持 8 类程序化场景和已有 MJCF 导入。XML 以嵌套 `<body>` 组织对象，用相对于父对象的位置表达空间关系。
+面向极简可执行物理场景描述子的研究项目。当前提供 MuJoCo 场景生成、RGB-D 与静态 XML 导出、VLM 重建和重渲染评估。数据管线制备 `RGB + 深度图 + 相机标定 → 静态 MJCF XML` 训练对，支持 8 类程序化场景和已有 MJCF 导入。当前 flat 版本将所有 geom 直接放在 `<worldbody>` 下，以世界坐标表示位置和朝向。
+
+## XML 版本与分支
+
+| 分支 | 数据版本 | 标签形式 |
+|---|---|---|
+| `codex/xml-flat` | `1.2.0` | 平铺 geom，直接记录世界位姿；当前开发分支 |
+| `codex/xml-structured` | `1.1.0` | 保留已有嵌套 body、对象原点与相对坐标实现 |
+
+两个分支都使用 `src/datagen/`、`src/recon/` 和 `src/utils/` 模块布局。切换方式：
+
+```bash
+git switch codex/xml-structured
+git switch codex/xml-flat
+```
+
+后续开发在 `codex/xml-flat` 进行。以下数据说明对应 flat `1.2.0`；两种版本的数据分别生成和使用。
 
 ## 环境配置
 
@@ -92,9 +108,9 @@ uv run --locked physspec-datagen convert assets/scenes/smoke.xml --times 0 0.6 -
 uv run --locked physspec-datagen pack /path/to/dataset
 ```
 
-标签仅包含 plane、sphere、capsule、cylinder、ellipsoid、box 六种静态基本体，不含 `<asset>`；外观、关节与动力学参数全部移除。plane 直接放在 `<worldbody>`，其他几何按对象放入嵌套 `<body>`。对象原点统一为自身几何包围盒的底面中心，坐标轴与世界轴一致；子对象位置相对父对象原点，geom 位置相对所属对象原点。对象分组来自源 body，父关系保留源对象层级，并用当前接触信息为根对象补充支撑关系。
+标签仅包含 plane、sphere、capsule、cylinder、ellipsoid、box 六种静态基本体。所有 geom 直接位于 `<worldbody>` 下，`pos`、`quat` 分别表示世界位置和朝向；不含 `<body>`、`<asset>`、外观、关节或动力学参数。导出器按几何内容排序，连续命名为 `g0000`、`g0001`，数值最多保留 6 位小数。
 
-源场景可以使用 include、材质和纹理，但包含 mesh 或 heightfield 几何时导出会明确报错，不会隐式省略或拟合。每个视角一条样本，按场景划分 train/val/test。规范化规则、嵌套示例、可见性处理和检查标准见 [数据管线文档](docs/data_pipeline_v1.md#标签规范化)。旧版平铺 XML 数据需要重新生成；`pack` 只重建训练文件与图像路径，不转换标签结构。
+源场景可以使用嵌套 body、关节、include、材质和纹理，导出器在指定时刻固定几何世界位姿。包含 mesh 或 heightfield 几何时会明确报错。每个视角一条样本，按场景划分 train/val/test。规范化规则、可见性处理和检查标准见 [数据管线文档](docs/data_pipeline_v1.md#标签规范化)。`pack` 和 `check` 要求数据版本为 `1.2.0`；其他版本或缺少版本字段的数据需重新生成，`pack` 只重建训练文件与图像路径，不转换标签。
 
 ## 视频导出
 
@@ -120,7 +136,7 @@ uv run --locked physspec-recon prepare --scene assets/scenes/smoke.xml \
 MuJoCo 加载 `smoke.xml`，把仿真推进到 **0.6 秒**，将球、箱子和摆等物体在这一刻的位置和朝向固定下来，再从场景中名为 `demo` 的相机渲染一帧。生成的观测和参考分别保存在 `outputs/example/case/` 下的两个子目录中。
 
 - `input/` 是给重建方法的观测。可以打开 `rgb.png` 看相机拍到了什么。`depth_m.npy` 给出各有效像素沿光轴的深度（米），`camera.json` 给出相机内参和世界位姿。
-- `reference/` 是留给评估器的参考。`scene.xml` 保存这一刻带外观的静态场景，`foreground_mask.png` 标出可见的非平面物体。导出时对几何位姿、RGB 和深度的核对结果保存在 `case/validation.json`。
+- `reference/` 是留给评估器的参考。`scene.xml` 保存这一刻带外观的静态场景，采用单场景评估格式；datagen 的 `scene.xml`、`target.xml` 使用前述去外观的平铺标签格式。`foreground_mask.png` 标出可见的非平面物体。导出时对几何位姿、RGB 和深度的核对结果保存在 `case/validation.json`。
 
 ### 2. `run` 根据观测预测场景 XML
 

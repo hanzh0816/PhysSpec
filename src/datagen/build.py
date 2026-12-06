@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw
 from utils.paths import OUTPUT_ROOT, OUTPUT_TIMEZONE
 
 from . import __version__
-from .export import export_snapshot, geom_records, scene_bounds
+from .export import export_xml, geom_records, scene_bounds
 from .render import Renderer, orbit_camera, save_observation
 from .scenes import generate_scene
 
@@ -113,10 +113,9 @@ def build_scene(job, config, output):
     for _ in range(round(job["time"] / model.opt.timestep)):
         mujoco.mj_step(model, data)
     mujoco.mj_forward(model, data)
-    xml, objects = export_snapshot(model, data)
-    (directory / "scene.xml").write_text(xml)
+    (directory / "scene.xml").write_text(export_xml(model, data))
     write_json(directory / "scene.json", job | {"snapshot_time": float(data.time),
-               "geoms": geom_records(model, data), "objects": objects})
+               "geoms": geom_records(model, data)})
     center, radius = scene_bounds(model, data)
     model.vis.global_.fovy = config["fovy"]
     rng = np.random.default_rng(job["seed"] + 1000000)
@@ -141,13 +140,12 @@ def build_scene(job, config, output):
             ids, pixels = np.unique(observation["geom_ids"], return_counts=True)
             visible = ids[(ids >= 0) & (pixels >= config["min_visible_pixels"])].tolist()
             selected = visible if config["target_scope"] == "visible" else list(range(model.ngeom))
-            xml, objects = export_snapshot(model, data, selected)
-            (view_dir / "target.xml").write_text(xml)
+            (view_dir / "target.xml").write_text(export_xml(model, data, selected))
             record = {"id": f"{job['id']}_{view:03d}", "scene_id": job["id"],
                       "group": job["group"], "family": job["family"], "split": job["split"],
                       "view": view, "directory": str(view_dir.relative_to(output)),
                       "visible_geom_ids": visible, "target_geom_ids": selected,
-                      "target_scope": config["target_scope"], "objects": objects}
+                      "target_scope": config["target_scope"]}
             write_json(view_dir / "sample.json", record)
             records.append(record)
     return records
@@ -174,28 +172,32 @@ def prompt(camera, scope):
         f"深度编码：{json.dumps(depth, ensure_ascii=False, separators=(',', ':'))}\n"
         + ("只输出有可见像素的 geom；部分遮挡的基本体补全为完整形状。\n" if scope == "visible"
            else "输出完整场景，包括被遮挡部分；这是完整场景补全任务。\n")
-        + "使用静态嵌套 body 表达对象及其父子参照关系，同一对象的基本体归入同一 body。"
-        "每个对象以本标签保留的自身 geom 的世界轴对齐包围盒底面中心为原点，不包含子对象。"
-        "所有 body 坐标轴与世界轴对齐，省略 body quat；body pos 相对父 body 原点，"
-        "geom pos 相对所属 body 原点，geom quat 为 wxyz 朝向，size 使用 MuJoCo 定义（box 为半尺寸）。"
-        "plane 直接放在 worldbody 下，其余 geom 必须放在对象 body 中。"
-        "完全没有保留 geom 的父对象折叠，子对象提升到最近保留祖先或 worldbody。"
-        "同层 body 按世界原点 x/y/z、自身几何、子树内容排序；每层先 geom 再子 body。"
-        "geom 按类型字母顺序、pos/size/quat 数值顺序排列；深度优先连续命名 b0000、g0000……。"
-        "世界原点和世界 geom 中心先保留6位小数，再相减得到相对位置；数值去除末尾零。"
+        + '根节点为 <mujoco model="static_scene">，其中只包含 worldbody。'
+        "所有 geom 直接放在 worldbody 下，不输出 body；geom 属性按 name/type/pos/quat/size 顺序书写。"
+        "geom pos 为世界位置，quat 为世界坐标中的 wxyz 朝向；"
+        "size 使用 MuJoCo 定义（box 为半尺寸）。"
+        "sphere 的 quat 固定为 1 0 0 0；cylinder 和 capsule 的轴向正负及绕轴旋转统一："
+        "令轴向首个非零分量为正，以最不平行的世界坐标轴在垂直轴向平面上的投影作为局部 X 轴。"
+        "quat 首个非零分量为正。数值最多保留6位小数，去除末尾零，负零写为0。"
+        "先排列 plane，再按类型字母顺序、pos/size/quat 数值顺序排序；连续命名 g0000、g0001……。"
         "不输出相机、灯光、纹理、颜色、质量、摩擦或关节。"
         "只允许 plane、sphere、capsule、cylinder、ellipsoid、box 六种基本体。"
         "不输出 asset、mesh 或 hfield。"
     )
 
 
+def require_dataset_version(output):
+    """Reject incompatible labels before reading or rewriting a dataset."""
+    version = json.loads((Path(output) / "config.json").read_text()).get("pipeline_version")
+    if version != __version__:
+        raise ValueError(f"Dataset version {version!r} does not match {__version__}; "
+                         "regenerate the dataset with the current flat XML pipeline")
+
+
 def pack_dataset(output):
     """Regenerate absolute image paths after a dataset is moved to another host."""
     output = Path(output).resolve()
-    version = json.loads((output / "config.json").read_text()).get("pipeline_version")
-    if version != __version__:
-        raise ValueError(f"Dataset version {version!r} does not match {__version__}; regenerate the dataset. "
-                         "pack cannot convert old flat XML labels to the nested schema")
+    require_dataset_version(output)
     records = read_jsonl(output / "samples.jsonl")
     splits = {split: [] for split in ("train", "val", "test")}
     for record in records:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def main():
-    parser = argparse.ArgumentParser(description="PhysSpec data pipeline: nested static MJCF")
+    parser = argparse.ArgumentParser(description="PhysSpec data pipeline: flat static MJCF")
     parser.add_argument("--gl", choices=["egl", "osmesa", "glfw"],
                         default=os.environ.get("MUJOCO_GL", "egl"))
     sub = parser.add_subparsers(dest="command", required=True)
