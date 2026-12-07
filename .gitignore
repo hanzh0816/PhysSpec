@@ -5,6 +5,7 @@ __pycache__/
 *.egg-info/
 build/
 outputs/
+reports/
 .pytest_cache/
 .aws/
 .codex/

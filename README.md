@@ -79,9 +79,12 @@ export __EGL_VENDOR_LIBRARY_FILENAMES="$PWD/config/nvidia_egl.json"
 | `tests/` | 数据管线和单场景接口测试 |
 | `docs/` | 数据格式、使用说明和历史实验记录 |
 | `outputs/` | 按日期和类别归档的实验产物，不随 Git 上传 |
+| `reports/` | 周报、阶段汇报和总结的 HTML 文档，不随 Git 上传 |
 | `.venv/` | uv 管理的 Python 环境，不随 Git 上传 |
 
 命令行入口为 `physspec-datagen` 和 `physspec-recon`。旧命令 `physspec-data`、`physspec-scene` 作为别名保留。
+
+周报、阶段汇报和总结统一提供可直接打开的 HTML，保存为 `reports/YYYY-MM-DD-topic/index.html`。优先使用内联样式与内嵌图片，方便独立分享；有附属文件时放在同目录。整个 `reports/` 目录由 Git 忽略。
 
 ## 数据生成与检查
 
