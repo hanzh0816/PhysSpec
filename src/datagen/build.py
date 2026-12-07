@@ -17,9 +17,10 @@ from PIL import Image, ImageDraw
 from utils.paths import OUTPUT_ROOT, OUTPUT_TIMEZONE
 
 from . import __version__
-from .export import export_xml, geom_records, scene_bounds
-from .render import Renderer, orbit_camera, save_observation
-from .scenes import generate_scene
+from .export import export_xml, geom_records
+from .render import Renderer, save_observation
+from .scenes import FAMILIES, generate_scene
+from .views import ViewSampler, sampling_settings
 
 DEFAULTS = {
     "name": "v1",
@@ -27,7 +28,7 @@ DEFAULTS = {
     "families": [],
     "scenes_per_family": 3,
     "snapshot_seconds": 0.0,
-    "views_per_scene": 4,
+    "views_per_scene": 12,
     "width": 640,
     "height": 480,
     "fovy": 45,
@@ -118,26 +119,26 @@ def build_scene(job, config, output):
         directory / "scene.json",
         job | {"snapshot_time": float(data.time), "geoms": geom_records(model, data)},
     )
-    center, radius = scene_bounds(model, data)
     model.vis.global_.fovy = config["fovy"]
     rng = np.random.default_rng(job["seed"] + 1000000)
     samples = []
     count = config["views_per_scene"]
-    base_azimuth = rng.uniform(0, 360)
+    sampler = ViewSampler(
+        model,
+        data,
+        count,
+        config["fovy"],
+        job["seed"] + 2000000,
+        config.get("view_sampling"),
+    )
     with Renderer(model, width=config["width"], height=config["height"]) as renderer:
         for view in range(count):
             if config["randomize_appearance"]:
                 randomize_appearance(model, rng)
-            distance = (
-                radius / np.sin(np.deg2rad(config["fovy"] / 2)) * rng.uniform(1.05, 1.2)
-            )
-            camera = orbit_camera(
-                center,
-                distance,
-                base_azimuth + view * 360 / count + rng.uniform(-15, 15),
-                rng.uniform(-50, -25),
-            )
-            observation = renderer.render(data, camera)
+            try:
+                observation = sampler.sample(renderer, view)
+            except RuntimeError as exc:
+                raise RuntimeError(f"Scene {job['id']}: {exc}") from exc
             view_dir = directory / "views" / f"{view:03d}"
             metadata = save_observation(
                 observation, view_dir, depth_range=config["depth_range"]
@@ -165,6 +166,7 @@ def build_scene(job, config, output):
                 "visible_geom_ids": visible,
                 "target_geom_ids": selected,
                 "target_scope": config["target_scope"],
+                "view_sampling": metadata["view_sampling"],
             }
             write_json(view_dir / "sample.json", record)
             conversation = {
@@ -265,6 +267,21 @@ def build_dataset(config, output=None, workers=1):
         )
     if config["target_scope"] not in ("visible", "all"):
         raise ValueError("target_scope must be visible or all")
+    for name in ("scenes_per_family", "views_per_scene"):
+        if type(config[name]) is not int or config[name] < 1:
+            raise ValueError(f"{name} must be a positive integer")
+    if (
+        not isinstance(config["families"], list)
+        or not all(isinstance(name, str) for name in config["families"])
+        or len(set(config["families"])) != len(config["families"])
+    ):
+        raise ValueError("families must be a list of unique family names")
+    unknown = set(config["families"]) - set(FAMILIES)
+    if unknown:
+        raise ValueError(f"Unknown scene families: {sorted(unknown)}")
+    if not np.isfinite(config["fovy"]) or not 10 <= config["fovy"] <= 100:
+        raise ValueError("fovy must be between 10 and 100 degrees")
+    config["view_sampling"] = sampling_settings(config.get("view_sampling"))
     jobs = scene_jobs(config)
     if not jobs:
         raise ValueError(
@@ -296,6 +313,7 @@ def build_dataset(config, output=None, workers=1):
     for split, rows in splits.items():
         write_jsonl(output / f"{split}.jsonl", rows)
     make_preview(output, records)
+    qualities = [record["view_sampling"]["quality"] for record in records]
     summary = {
         "version": __version__,
         "scenes": len(jobs),
@@ -305,6 +323,19 @@ def build_dataset(config, output=None, workers=1):
         "families": dict(Counter(job["family"] for job in jobs)),
         "resolution": [config["width"], config["height"]],
         "target_scope": config["target_scope"],
+        "views_per_scene": config["views_per_scene"],
+        "view_quality": {
+            "rejected_candidates": sum(
+                record["view_sampling"]["attempts"] - 1 for record in records
+            ),
+            "min_content_fraction": min(item["content_fraction"] for item in qualities),
+            "max_border_fraction": max(item["border_fraction"] for item in qualities),
+            "min_camera_height_m": min(item["camera_height_m"] for item in qualities),
+            "downward_angle_degrees": [
+                min(item["downward_angle_degrees"] for item in qualities),
+                max(item["downward_angle_degrees"] for item in qualities),
+            ],
+        },
         "target_chars": {
             "mean": int(np.mean(lengths)),
             "p95": int(np.percentile(lengths, 95)),

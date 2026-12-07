@@ -71,6 +71,9 @@ class DatasetTest(unittest.TestCase):
                 )
                 sample = json.loads((view_dir / "sample.json").read_text())
                 self.assertEqual(sample, record)
+                camera = json.loads((view_dir / "camera.json").read_text())
+                self.assertEqual(camera["view_sampling"], record["view_sampling"])
+                self.assertTrue(record["view_sampling"]["quality"]["passed"])
             source = read_jsonl(output / "train.jsonl")[0]
             user = source["messages"][0]["content"]
             self.assertIn("range_m", user)
@@ -214,6 +217,21 @@ class DatasetTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "regenerate"):
                         check_dataset(output)
                     self.assertEqual(report.read_bytes(), archived_report)
+
+    def test_invalid_sampling_is_rejected_before_creating_dataset(self):
+        invalid = (
+            {"views_per_scene": 0},
+            {"view_sampling": {"elevation_degrees": [-90, -70]}},
+            {"families": ["primitives", "primitives"]},
+            {"families": ["unknown_family"]},
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "dataset"
+            for options in invalid:
+                with self.subTest(options=options):
+                    with self.assertRaises(ValueError):
+                        build_dataset({"families": ["primitives"]} | options, output)
+                    self.assertFalse(output.exists())
 
     def test_generation_rejects_external_sources(self):
         with tempfile.TemporaryDirectory() as temp:
