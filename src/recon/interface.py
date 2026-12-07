@@ -25,7 +25,9 @@ def method_input(directory):
         yield view
 
 
-def run_method(method: str, input_dir: Path, output_dir: Path | None = None, **options) -> Path:
+def run_method(
+    method: str, input_dir: Path, output_dir: Path | None = None, **options
+) -> Path:
     """Run methods/<method>/pipeline.py and return the path to its predicted.xml."""
     if not method.isidentifier():
         raise ValueError(f"Invalid method name: {method}")

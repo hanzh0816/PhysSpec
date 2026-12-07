@@ -16,7 +16,9 @@ def create_output_dir(path: Path | None, category: str, label: str) -> Path:
         output = path.expanduser().resolve()
         output.mkdir(parents=True, exist_ok=True)
         if any(output.iterdir()):
-            raise FileExistsError(f"Output directory is not empty; choose a new --output-dir: {output}")
+            raise FileExistsError(
+                f"Output directory is not empty; choose a new --output-dir: {output}"
+            )
         return output
 
     if not re.fullmatch(r"[A-Za-z0-9_-]+", category):

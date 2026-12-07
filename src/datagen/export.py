@@ -41,7 +41,7 @@ def _quaternion(rotation, precision=None):
             seen.append(tuple(quaternion))
             mujoco.mju_normalize4(quaternion)
             quaternion = np.round(quaternion, precision)
-        quaternion = np.asarray(min(seen[seen.index(tuple(quaternion)):]))
+        quaternion = np.asarray(min(seen[seen.index(tuple(quaternion)) :]))
     # q and -q describe the same orientation. Choose one representation.
     nonzero = np.flatnonzero(np.abs(quaternion) > 1e-12)
     if nonzero.size and quaternion[nonzero[0]] < 0:
@@ -80,7 +80,7 @@ def _geometry_quaternion(geom_type, rotation, precision):
         mujoco.mju_normalize4(unit)
         mujoco.mju_quat2Mat(matrix, unit)
         quaternion = _geometry_orientation(geom_type, matrix, precision)
-    return np.asarray(min(seen[seen.index(tuple(quaternion)):]))
+    return np.asarray(min(seen[seen.index(tuple(quaternion)) :]))
 
 
 def geom_records(model, data):
@@ -97,15 +97,19 @@ def geom_records(model, data):
             )
         geom_type, dimensions = _TYPES[type_id]
         position, rotation = geom_pose(model, data, geom_id)
-        records.append({
-            "id": geom_id,
-            "name": f"g{geom_id:04d}",
-            "source_name": mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, geom_id),
-            "type": geom_type,
-            "size": model.geom_size[geom_id, :dimensions].tolist(),
-            "pos": position.tolist(),
-            "quat": _quaternion(rotation).tolist(),
-        })
+        records.append(
+            {
+                "id": geom_id,
+                "name": f"g{geom_id:04d}",
+                "source_name": mujoco.mj_id2name(
+                    model, mujoco.mjtObj.mjOBJ_GEOM, geom_id
+                ),
+                "type": geom_type,
+                "size": model.geom_size[geom_id, :dimensions].tolist(),
+                "pos": position.tolist(),
+                "quat": _quaternion(rotation).tolist(),
+            }
+        )
     return records
 
 
@@ -135,15 +139,23 @@ def export_xml(model, data, geom_ids=None, precision=6):
         if geom_id not in selected:
             continue
         geom_type = record["type"]
-        geometry.append({
-            "type": geom_type,
-            "pos": numbers(record["pos"]),
-            "quat": numbers(_geometry_quaternion(geom_type, geom_pose(model, data, geom_id)[1], precision)),
-            "size": numbers(record["size"]),
-        })
+        geometry.append(
+            {
+                "type": geom_type,
+                "pos": numbers(record["pos"]),
+                "quat": numbers(
+                    _geometry_quaternion(
+                        geom_type, geom_pose(model, data, geom_id)[1], precision
+                    )
+                ),
+                "size": numbers(record["size"]),
+            }
+        )
 
     def geometry_key(attrs):
-        pose = tuple(tuple(map(float, attrs[key].split())) for key in ("pos", "size", "quat"))
+        pose = tuple(
+            tuple(map(float, attrs[key].split())) for key in ("pos", "size", "quat")
+        )
         return (attrs["type"] != "plane", attrs["type"], *pose)
 
     root = ET.Element("mujoco", model="static_scene")

@@ -12,17 +12,26 @@ def validate_observation(directory: Path) -> None:
     width, height = camera["width"], camera["height"]
     if any(type(value) is not int or value <= 0 for value in (width, height)):
         raise ValueError("Camera width and height must be positive integers")
-    for field, shape in (("K", (3, 3)), ("rotation_camera_to_world", (3, 3)),
-                         ("position_world_m", (3,))):
+    for field, shape in (
+        ("K", (3, 3)),
+        ("rotation_camera_to_world", (3, 3)),
+        ("position_world_m", (3,)),
+    ):
         values = np.asarray(camera[field])
-        if values.shape != shape or values.dtype.kind not in "iuf" or not np.isfinite(values).all():
+        if (
+            values.shape != shape
+            or values.dtype.kind not in "iuf"
+            or not np.isfinite(values).all()
+        ):
             raise ValueError(f"Invalid camera.json field: {field}")
     intrinsic = np.asarray(camera["K"])
     if intrinsic[0, 0] <= 0 or intrinsic[1, 1] <= 0:
         raise ValueError("Camera focal lengths must be positive")
     with Image.open(directory / "rgb.png") as rgb:
         if rgb.format != "PNG" or rgb.mode != "RGB" or rgb.size != (width, height):
-            raise ValueError("rgb.png must be an RGB PNG with the calibrated dimensions")
+            raise ValueError(
+                "rgb.png must be an RGB PNG with the calibrated dimensions"
+            )
         rgb.verify()
     depth = np.load(directory / "depth_m.npy", allow_pickle=False)
     if depth.dtype != np.float32 or depth.shape != (height, width):
@@ -36,7 +45,9 @@ def depth_preview(depth, near, far):
         raise ValueError("Invalid depth preview range")
     valid = np.isfinite(depth) & (depth > 0)
     result = np.zeros(depth.shape, dtype=np.uint8)
-    result[valid] = np.rint(1 + 254 * np.clip((far - depth[valid]) / (far - near), 0, 1))
+    result[valid] = np.rint(
+        1 + 254 * np.clip((far - depth[valid]) / (far - near), 0, 1)
+    )
     return result
 
 
@@ -54,13 +65,23 @@ def render_rgbd(model, data, camera, width, height, *, max_depth=np.inf):
         renderer.disable_depth_rendering()
         renderer.enable_segmentation_rendering()
         segmentation = renderer.render().copy()
-        opengl = {name: (GL.glGetString(token) or b"").decode("utf-8", errors="replace")
-                  for name, token in (("vendor", GL.GL_VENDOR), ("renderer", GL.GL_RENDERER),
-                                      ("version", GL.GL_VERSION))}
+        opengl = {
+            name: (GL.glGetString(token) or b"").decode("utf-8", errors="replace")
+            for name, token in (
+                ("vendor", GL.GL_VENDOR),
+                ("renderer", GL.GL_RENDERER),
+                ("version", GL.GL_VERSION),
+            )
+        }
     ids = segmentation[..., 0]
-    valid = ((segmentation[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM))
-             & (ids >= 0) & (ids < model.ngeom)
-             & np.isfinite(depth) & (depth > 0) & (depth < max_depth))
+    valid = (
+        (segmentation[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM))
+        & (ids >= 0)
+        & (ids < model.ngeom)
+        & np.isfinite(depth)
+        & (depth > 0)
+        & (depth < max_depth)
+    )
     foreground = np.zeros_like(valid)
     foreground[valid] = model.geom_type[ids[valid]] != int(mujoco.mjtGeom.mjGEOM_PLANE)
     return rgb, depth, valid, foreground, opengl
