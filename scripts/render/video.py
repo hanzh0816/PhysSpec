@@ -9,19 +9,29 @@ from pathlib import Path
 
 from utils.paths import PROJECT_ROOT, create_output_dir
 
-# MuJoCo selects the rendering backend when imported; allow an OSMesa override.
-os.environ.setdefault("MUJOCO_GL", "egl")
+# MuJoCo selects the rendering backend at import time.
+os.environ["MUJOCO_GL"] = "egl"
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scene", type=Path, default=PROJECT_ROOT / "assets/scenes/smoke.xml")
-    parser.add_argument("--camera", default="demo", help="Named camera, or -1 for an automatic free camera")
+    parser.add_argument(
+        "--scene", type=Path, default=PROJECT_ROOT / "assets/scenes/smoke.xml"
+    )
+    parser.add_argument(
+        "--camera",
+        default="demo",
+        help="Named camera, or -1 for an automatic free camera",
+    )
     parser.add_argument("--seconds", type=float, default=8.0)
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--width", type=int, default=960)
     parser.add_argument("--height", type=int, default=640)
-    parser.add_argument("--output-dir", type=Path, help="Empty directory; default: outputs/YYYY-MM-DD/video/HHMMSS_<scene>")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help="Empty directory; default: outputs/YYYY-MM-DD/video/HHMMSS_<scene>",
+    )
     args = parser.parse_args()
     if not math.isfinite(args.seconds) or args.seconds <= 0 or args.fps <= 0:
         parser.error("--seconds must be finite and positive; --fps must be positive")
@@ -49,9 +59,15 @@ def main():
 
     with mujoco.Renderer(model, height=args.height, width=args.width) as renderer:
         with imageio.get_writer(
-            str(output_dir / "demo.mp4"), format="FFMPEG", mode="I", fps=args.fps,
-            codec="libx264", pixelformat="yuv420p", macro_block_size=1,
-            quality=8, output_params=["-movflags", "+faststart"],
+            str(output_dir / "demo.mp4"),
+            format="FFMPEG",
+            mode="I",
+            fps=args.fps,
+            codec="libx264",
+            pixelformat="yuv420p",
+            macro_block_size=1,
+            quality=8,
+            output_params=["-movflags", "+faststart"],
         ) as writer:
             for frame_index in range(frame_count):
                 while data.time + 1e-10 < frame_index / args.fps:

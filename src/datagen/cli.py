@@ -7,8 +7,6 @@ from pathlib import Path
 
 def main():
     parser = argparse.ArgumentParser(description="PhysSpec data pipeline: flat static MJCF")
-    parser.add_argument("--gl", choices=["egl", "osmesa", "glfw"],
-                        default=os.environ.get("MUJOCO_GL", "egl"))
     sub = parser.add_subparsers(dest="command", required=True)
     generate = sub.add_parser("generate", help="Generate a dataset from a JSON config")
     generate.add_argument("--config", type=Path, required=True)
@@ -31,7 +29,7 @@ def main():
     check.add_argument("dataset", type=Path)
     check.add_argument("--render-limit", type=int, default=16)
     args = parser.parse_args()
-    os.environ["MUJOCO_GL"] = args.gl
+    os.environ["MUJOCO_GL"] = "egl"
     from .build import build_dataset, load_config, pack_dataset
 
     if args.command == "generate":

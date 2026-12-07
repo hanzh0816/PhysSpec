@@ -14,5 +14,5 @@ if [[ ! -f "$physspec_root/.venv/bin/activate" ]]; then
   return 1 2>/dev/null || exit 1
 fi
 source "$physspec_root/.venv/bin/activate"
-export MUJOCO_GL="${MUJOCO_GL:-egl}"
+export MUJOCO_GL=egl
 unset physspec_root physspec_source
