@@ -1,21 +1,25 @@
-"""Small dataset checks: split isolation, loadable targets, and rendered depth."""
+"""Check dataset split isolation, XML labels, and rendered depth."""
 
+import argparse
 import json
+import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-import mujoco
 import numpy as np
 from PIL import Image
-
-from .build import read_jsonl, require_dataset_version, write_json
-from .render import Renderer
 
 
 def load_label(path):
     """Load flat, primitive-only training XML without appearance or assets."""
+    import mujoco
+
     root = ET.parse(path).getroot()
-    if root.tag != "mujoco" or set(root.attrib) - {"model"} or [node.tag for node in root] != ["worldbody"]:
+    if (
+        root.tag != "mujoco"
+        or set(root.attrib) - {"model"}
+        or [node.tag for node in root] != ["worldbody"]
+    ):
         raise ValueError(f"Training XML must contain only <mujoco><worldbody>: {path}")
     world = root[0]
     if world.attrib:
@@ -23,7 +27,9 @@ def load_label(path):
     kinds = {"plane", "sphere", "capsule", "cylinder", "ellipsoid", "box"}
     for geom in world:
         if geom.tag != "geom":
-            raise ValueError(f"Training XML only allows geom directly under worldbody, got {geom.tag}: {path}")
+            raise ValueError(
+                f"Training XML only allows geom directly under worldbody, got {geom.tag}: {path}"
+            )
         if len(geom) or geom.get("type") not in kinds:
             raise ValueError(f"Invalid primitive geom in training XML: {path}")
         if set(geom.attrib) - {"name", "type", "pos", "quat", "size"}:
@@ -43,13 +49,25 @@ def interior_pixels(ids):
 
 
 def check_dataset(output, render_limit=16):
+    import mujoco
+    from datagen import __version__
+    from datagen.build import read_jsonl, write_json
+    from datagen.render import Renderer
+
     output = Path(output).resolve()
-    require_dataset_version(output)
+    version = json.loads((output / "config.json").read_text()).get("pipeline_version")
+    if version != __version__:
+        raise ValueError(
+            f"Dataset version {version!r} does not match {__version__}; "
+            "regenerate the dataset with the current flat XML pipeline"
+        )
     records = read_jsonl(output / "samples.jsonl")
     groups = {}
     for record in records:
         groups.setdefault(record["group"], set()).add(record["split"])
-    assert all(len(splits) == 1 for splits in groups.values()), "Scene group crosses splits"
+    assert all(
+        len(splits) == 1 for splits in groups.values()
+    ), "Scene group crosses splits"
     for scene_id in {record["scene_id"] for record in records}:
         directory = output / "scenes" / scene_id
         model = load_label(directory / "scene.xml")
@@ -63,10 +81,20 @@ def check_dataset(output, render_limit=16):
         assert len(conversations) == len(split_records)
         for conversation, record in zip(conversations, split_records):
             directory = output / record["directory"]
-            assert all(Path(path).is_file() for path in conversation["images"])
+            images = [output / path for path in conversation["images"]]
+            assert images == [directory / "rgb.png", directory / "depth.png"], record[
+                "id"
+            ]
+            for image in images:
+                assert image.is_file(), image
             assert conversation["messages"][0]["content"].count("<image>") == 2
-            assert conversation["messages"][1]["content"] == (directory / "target.xml").read_text()
-    selected = set(np.linspace(0, len(records) - 1, min(render_limit, len(records)), dtype=int))
+            assert (
+                conversation["messages"][1]["content"]
+                == (directory / "target.xml").read_text()
+            )
+    selected = set(
+        np.linspace(0, len(records) - 1, min(render_limit, len(records)), dtype=int)
+    )
     rendered = []
     for index, record in enumerate(records):
         directory = output / record["directory"]
@@ -93,36 +121,87 @@ def check_dataset(output, render_limit=16):
         predicted_valid = np.isfinite(rebuilt["depth"])
         common = valid & predicted_valid
         difference = rebuilt["depth"][common] - depth[common]
-        interior = common & interior_pixels(source_ids) & interior_pixels(rebuilt["geom_ids"])
+        interior = (
+            common & interior_pixels(source_ids) & interior_pixels(rebuilt["geom_ids"])
+        )
         interior_difference = rebuilt["depth"][interior] - depth[interior]
-        scene = json.loads((output / "scenes" / record["scene_id"] / "scene.json").read_text())
+        scene = json.loads(
+            (output / "scenes" / record["scene_id"] / "scene.json").read_text()
+        )
         plane_ids = [geom["id"] for geom in scene["geoms"] if geom["type"] == "plane"]
         source_foreground = valid & ~np.isin(source_ids, plane_ids)
-        target_plane_ids = np.flatnonzero(model.geom_type == int(mujoco.mjtGeom.mjGEOM_PLANE))
-        target_foreground = predicted_valid & ~np.isin(rebuilt["geom_ids"], target_plane_ids)
+        target_plane_ids = np.flatnonzero(
+            model.geom_type == int(mujoco.mjtGeom.mjGEOM_PLANE)
+        )
+        target_foreground = predicted_valid & ~np.isin(
+            rebuilt["geom_ids"], target_plane_ids
+        )
         foreground_union = (source_foreground | target_foreground).sum()
         interior_union = ((source_foreground | target_foreground) & interior).sum()
         metrics = {
-            "id": record["id"], "pixels": int(common.sum()),
+            "id": record["id"],
+            "pixels": int(common.sum()),
             "depth_mae_m": float(np.abs(difference).mean()) if common.any() else None,
-            "depth_rmse_m": float(np.sqrt(np.mean(difference ** 2))) if common.any() else None,
+            "depth_rmse_m": (
+                float(np.sqrt(np.mean(difference**2))) if common.any() else None
+            ),
             "valid_iou": float(common.sum() / max(1, (valid | predicted_valid).sum())),
             "interior_pixels": int(interior.sum()),
-            "interior_depth_rmse_m": float(np.sqrt(np.mean(interior_difference ** 2))) if interior.any() else None,
-            "foreground_iou": float((source_foreground & target_foreground).sum() / foreground_union) if foreground_union else 1.0,
-            "foreground_interior_iou": float((source_foreground & target_foreground & interior).sum() / interior_union) if interior_union else 1.0,
+            "interior_depth_rmse_m": (
+                float(np.sqrt(np.mean(interior_difference**2)))
+                if interior.any()
+                else None
+            ),
+            "foreground_iou": (
+                float((source_foreground & target_foreground).sum() / foreground_union)
+                if foreground_union
+                else 1.0
+            ),
+            "foreground_interior_iou": (
+                float(
+                    (source_foreground & target_foreground & interior).sum()
+                    / interior_union
+                )
+                if interior_union
+                else 1.0
+            ),
         }
         # Axis-symmetric shapes have identical analytic geometry after canonical
         # rotation, but MuJoCo's finite render tessellation can change edge pixels.
         # Retain raw errors; check interior depth and silhouette separately.
         assert metrics["interior_pixels"] > 0, metrics
         assert metrics["interior_depth_rmse_m"] < 0.002, metrics
-        assert metrics["valid_iou"] > 0.995 and metrics["foreground_interior_iou"] > 0.995, metrics
+        assert (
+            metrics["valid_iou"] > 0.995 and metrics["foreground_interior_iou"] > 0.995
+        ), metrics
         rendered.append(metrics)
-    report = {"samples": len(records), "compiled_targets": len(records),
-              "compiled_scenes": len({record["scene_id"] for record in records}),
-              "scene_groups": len(groups), "split_overlap": 0,
-              "rendered_targets": len(rendered), "render_checks": rendered}
+    report = {
+        "samples": len(records),
+        "compiled_targets": len(records),
+        "compiled_scenes": len({record["scene_id"] for record in records}),
+        "scene_groups": len(groups),
+        "split_overlap": 0,
+        "rendered_targets": len(rendered),
+        "render_checks": rendered,
+    }
     write_json(output / "check.json", report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dataset", type=Path, help="Generated dataset directory")
+    parser.add_argument(
+        "--render-limit",
+        type=int,
+        default=16,
+        help="Maximum samples to re-render (default: 16, 0 skips re-rendering)",
+    )
+    args = parser.parse_args()
+    os.environ["MUJOCO_GL"] = "egl"
+    check_dataset(args.dataset, args.render_limit)
+
+
+if __name__ == "__main__":
+    main()

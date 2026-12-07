@@ -26,4 +26,5 @@ where = ["src"]
 include = ["datagen", "datagen.*", "recon", "recon.*", "utils", "utils.*"]
 
 [tool.setuptools.package-data]
+datagen = ["training_prompt.toml"]
 "recon.methods.deepseek" = ["reconstruction_prompt.toml"]

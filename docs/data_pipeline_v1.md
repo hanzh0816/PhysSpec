@@ -8,23 +8,22 @@
 
 | 目录 | 职责 |
 |---|---|
-| `src/datagen/` | 程序化场景、静态几何导出、RGB-D 渲染、划分与打包、结果检查 |
-| `config/` | 数据源、采样、渲染和划分配置 |
-| `assets/scenes/` | MJCF 场景及其外部资源 |
-| `scripts/` | 环境配置和视频导出入口 |
+| `src/datagen/` | 程序化场景、静态几何导出、RGB-D 渲染、数据划分与训练清单写入 |
+| `config/` | 场景家族、采样、渲染和划分配置 |
+| `scripts/` | 环境配置、视频导出，以及数据验收脚本 `data/check_dataset.py` |
 | `tests/` | 标准库 unittest 测试 |
 | `outputs/` | 按日期和实验类别归档的生成数据 |
 
 模块间直接传 MuJoCo model/data、NumPy 数组和普通 dict。配置为 JSON；没有服务、数据库、任务调度或完整性哈希。
 
-`physspec-datagen` 是批量数据生成与检查的命令行入口。单场景重建使用独立的 `physspec-recon` 入口。数据集视角目录中的 `rgb.png`、`depth_m.npy` 和 `camera.json` 可作为重建方法输入。`physspec-recon prepare` 导出的 `reference/scene.xml` 保留外观，供单场景评估使用；datagen 的 `scene.xml`、`target.xml` 则是下述去外观的规范化训练标签。见 [单场景接口](../README.md#单场景重建接口)。
+`physspec-datagen generate` 根据 JSON 配置中的 `families` 和 `seed` 调用内置场景生成器。单场景重建使用独立的 `physspec-recon` 入口。数据集视角目录中的 `rgb.png`、`depth_m.npy` 和 `camera.json` 可作为重建方法输入。`physspec-recon prepare` 导出的 `reference/scene.xml` 保留外观，供单场景评估使用；datagen 的 `scene.xml`、`target.xml` 则是下述去外观的规范化训练标签。见 [单场景接口](../README.md#单场景重建接口)。
 
 ## 数据流
 
 ```text
-程序化场景 / 已有基本体 MJCF（可含 include、材质与纹理）
-    → 按场景 group 分配 train / val / test
-    → 加载、推进到 snapshot time、mj_forward
+按场景家族和 seed 建立生成任务
+    → 在每个家族内按场景分配 train / val / test
+    → 生成 MJCF，推进到 snapshot_seconds，运行 mj_forward
     → 读取 geom 世界位姿、规范化数字与排序
     → scene.xml：完整平铺静态几何
     → 多视角 RGB-D + K + 相机外参 + geom segmentation
@@ -35,8 +34,6 @@
 每个视角是一条双图训练样本，不把多个视角拼在一个输入中。默认只输出至少有 1 个可见像素的 geom；部分遮挡的 geom 仍输出其完整基本体。完整静态场景另存在 `scene.xml`，便于后续改为多视角或全场景补全任务。`target_scope="all"` 可直接训练完整场景补全，但其中会包含单帧不可见结构。
 
 程序化场景覆盖基本体组合、楼梯、桌面物品、书架、房间家具、障碍地形、门/摆/抽屉、动态箱体堆叠。每个 seed 改变几何、尺寸和布局。相机随机化与可选外观随机化产生不同观测。
-
-已有 MJCF 通过 MuJoCo 自身处理 include、材质、纹理和 body 层级，源文件可以包含用于外观的 `<asset>`。导出仅支持 plane、sphere、capsule、cylinder、ellipsoid、box 六种基本体，移除外观资源，标签不含 `<asset>`。场景中出现 mesh 或 heightfield（`hfield`）几何时会明确报错，不会隐式省略或拟合成基本体。flex、skin、plugin 和正交相机尚不支持。
 
 ## 标签规范化
 
@@ -77,7 +74,7 @@ g = round(1 + 254 × (1 - clip((d - near) / (far - near), 0, 1)))
 
 示例配置范围为 0.1–16 m，约 6.26 cm/档；范围外的有效深度会饱和。`camera.json` 记录范围、公式及饱和像素数量。原始深度始终保留，后面更换深度编码不需要重新仿真。这版灰度输入适合建立基线，不等于毫米级输入。
 
-相机内参由实际渲染 frustum 计算，支持普通 FOV 相机、显式 sensor intrinsics 和自动 orbit 相机。像素中心从 `(0,0)` 开始。训练输入使用 OpenCV 坐标：X 右、Y 下、Z 前；`T_world_camera_cv` 将相机点变换到世界坐标。相机 JSON 另存实际渲染相机，供 XML 重渲染复用。提示词内标定保留 6 位小数，JSON 文件保留完整数值。
+每个场景使用自动环绕相机拍摄 `views_per_scene` 个视角。相机内参根据实际渲染视锥计算，像素中心从 `(0,0)` 开始。训练输入使用 OpenCV 坐标：X 右、Y 下、Z 前；`T_world_camera_cv` 将相机点变换到世界坐标。相机 JSON 另存实际渲染相机，供 XML 重渲染复用。提示词内标定保留 6 位小数，JSON 文件保留完整数值。
 
 ## 数据集划分与规模
 
@@ -85,9 +82,11 @@ g = round(1 + 254 × (1 - clip((d - near) / (far - near), 0, 1)))
 
 `dataset_pilot.json`：8 类 × 125 个场景 × 4 个视角，4,000 条 640×480 样本。每类按场景划分 101/12/12，合计 3,232 train、384 val、384 test。
 
-划分发生在创建视角之前。同一场景的视角、外观扰动和时间快照不会跨 split。导入时默认按源文件绝对路径分组；同一场景的不同文件可在 config 中指定相同 `group`。`split` 字段可指定某一组归属。示例测试集是同场景家族下的未见 seed；未见模板、资产家族的 OOD 测试需要另设配置。改变场景总数会重新分配 split；做规模曲线时应固定一份独立验证/测试集，扩展训练集时排除这些 seed。
+配置中的 `split` 依次指定 train、val 和 test 的比例。每个家族先按场景分配，再生成视角，因此同一场景的不同视角和外观扰动都归入同一划分。示例测试集包含同一场景家族下的未见 seed。改变场景总数会重新分配 split；做规模曲线时应固定一份独立验证/测试集，扩展训练集时排除这些 seed。
 
 训练 JSONL 只有 messages 和两张输入图片；分割、完整几何 metadata 和参考 XML 不出现在用户消息里。assistant 内容是完整 XML，没有推理过程。v1.2 先制备 XML 主任务数据；通用视觉数据混合和模型训练不在当前管线内。
+
+英文训练提示词的 `template` 是正文，`{calibration}` 和 `{depth_encoding}` 填入当前视角的标定与深度编码，`{scope}` 按配置的 `target_scope` 选用 `[scope]` 中的 `visible` 或 `all` 文案。编辑入口见[训练提示词模板](../src/datagen/training_prompt.toml)。
 
 ## 运行
 
@@ -103,25 +102,7 @@ uv run --locked physspec-datagen generate --config config/dataset_pilot.json --w
 
 `--workers` 按场景并行，每个 worker 创建自己的渲染上下文。先用 1–2 个 worker；相机视角在进程内复用同一 renderer。运行目录自动放在北京时间日期下，终端打印最终路径；也可以用 `--output` 指定一个新目录。
 
-默认使用 EGL。多 GPU 环境按本机设备设置 `MUJOCO_EGL_DEVICE_ID`；项目不指定设备索引，也不自动覆盖 EGL vendor 配置。
-
-导入已有场景：
-
-```bash
-uv run --locked physspec-datagen convert assets/scenes/smoke.xml \
-  --times 0 0.6 --cameras demo
-
-uv run --locked physspec-datagen generate --config config/dataset_import.json
-```
-
-`--cameras` 使用已有命名相机；不指定时自动采样 orbit 相机。命名相机数量决定每个快照的样本数。`convert` 默认全部放入 train，适合收集导入数据；需要混合划分时使用 JSON 配置。
-
-没有 GPU 的机器可在安装系统 OSMesa 库后使用软件渲染：
-
-```bash
-MUJOCO_GL=osmesa uv run --locked physspec-datagen generate \
-  --config config/dataset_demo.json
-```
+数据生成和检查均使用 EGL。多 GPU 环境可通过 `MUJOCO_EGL_DEVICE_ID` 选择设备。
 
 ## 输出
 
@@ -133,7 +114,7 @@ MUJOCO_GL=osmesa uv run --locked physspec-datagen generate \
 ├── samples.jsonl                  # 相对路径、scene/group/split、源 geom ID
 ├── train.jsonl / val.jsonl / test.jsonl
 └── scenes/<scene_id>/
-    ├── source.xml                 # 程序化场景原文件；导入源路径记在 scene.json
+    ├── source.xml                 # 程序化生成的原始场景
     ├── scene.xml                  # 完整、自包含的平铺静态几何
     ├── scene.json                 # 源状态、group、geom 世界位姿
     └── views/000/
@@ -148,16 +129,15 @@ MUJOCO_GL=osmesa uv run --locked physspec-datagen generate \
 
 `scene.json` 的 `geoms` 由 `geom_records` 记录源 geom 信息与快照世界位姿；样本中的 `visible_geom_ids`、`target_geom_ids` 和分割图使用源模型的 geom ID。这些信息用于筛选和核对，不进入 VLM 用户消息。`gNNNN` 是当前 XML 排序后的名称，不是源 ID；flat 版本不生成对象树或额外名称映射。
 
-SFT JSONL 使用当前机器上的绝对图像路径，方便直接交给 ms-swift。将整个运行目录移动到另一台机器后执行 `pack`，重新生成路径：
+`generate` 在生成数据时按划分写入 `train.jsonl`、`val.jsonl` 和 `test.jsonl`。每条样本的 `images` 依次列出 RGB 图和深度图，路径以 JSONL 所在目录为基准，例如 `scenes/tabletop_000000/views/000/rgb.png`。自定义训练加载器用 `jsonl_path.parent / image_path` 定位文件。如果训练工具按当前工作目录打开图片，就从数据目录启动训练。整目录搬迁后，可直接检查新位置：
 
 ```bash
-uv run --locked physspec-datagen pack /path/to/dataset
-uv run --locked physspec-datagen check /path/to/dataset --render-limit 32
+uv run --locked python scripts/data/check_dataset.py /path/to/dataset --render-limit 32
 ```
 
-`pack` 和 `check` 先读取 `config.json` 的 `pipeline_version`，当前必须为 `1.2.0`。版本不同或缺少该字段时会报错，需从原始场景重新执行 `generate` 或 `convert`。`pack` 只重建训练清单与图像路径，不转换标签，也不会给其他版本的数据配上当前提示词。
+验收脚本要求 `config.json` 的 `pipeline_version` 为 `1.2.0`。需要重新生成程序化数据时，使用对应的场景家族和采样配置运行 `generate`。
 
-`check` 加载全部完整场景和 target XML，检查平铺标签结构、零自由度、图片/标签对应关系、场景组隔离，并对选中的样本重渲染深度。结果写入 `check.json`。不做 RGB 一致性比较，因为目标已经去掉外观。
+验收脚本加载全部场景 XML 和 target XML，核对平铺标签结构、零自由度、图片与标签的对应关系，以及场景组是否跨数据划分。`--render-limit` 控制重渲染深度的样本数上限，默认 16，设为 0 时只执行前面的全量检查。结果写入数据目录的 `check.json`。
 
 检查保留全图原始深度 MAE/RMSE、前景 IoU；通过条件为有效区域 IoU、内部区域前景 IoU 大于 0.995，内部深度 RMSE 小于 2 mm。内部区域排除两次渲染中各 geom 的一像素边界：旋转对称体在规范化姿态后解析几何不变，但 MuJoCo 曲面的有限三角划分和不同 GL 后端会改变少数边缘像素。内部区域仍会暴露物体缺失或位移，边缘差异保留在原始指标中。单元测试另用 `mj_ray` 检查解析几何，避免仅靠渲染判定。
 
@@ -167,4 +147,4 @@ uv run --locked physspec-datagen check /path/to/dataset --render-limit 32
 MUJOCO_GL=egl uv run --locked python -m unittest discover -s tests -v
 ```
 
-新增场景家族时，在 `scenes.py` 增加生成函数，并在 `FAMILIES` 和 `_GENERATORS` 中登记；新增数据源时，在 config 的 `sources` 中增加路径和时间。训练前按所选 Qwen processor 统计实际 input＋output token 长度；`summary.json` 的字符数不能替代 token 数。
+新增场景家族时，在 `scenes.py` 增加生成函数，在 `FAMILIES` 和 `_GENERATORS` 中登记名称，再将名称加入配置的 `families` 列表。训练前按所选 Qwen processor 统计实际 input＋output token 长度；`summary.json` 的字符数不能替代 token 数。

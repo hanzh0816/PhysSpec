@@ -12,6 +12,5 @@
   "target_scope": "visible",
   "min_visible_pixels": 1,
   "randomize_appearance": true,
-  "split": [0.8, 0.1, 0.1],
-  "sources": []
+  "split": [0.8, 0.1, 0.1]
 }

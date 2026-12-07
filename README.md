@@ -1,6 +1,6 @@
 # PhysSpec
 
-面向极简可执行物理场景描述子的研究项目。当前提供 MuJoCo 场景生成、RGB-D 与静态 XML 导出、VLM 重建和重渲染评估。数据管线制备 `RGB + 深度图 + 相机标定 → 静态 MJCF XML` 训练对，支持 8 类程序化场景和已有 MJCF 导入。当前 flat 版本将所有 geom 直接放在 `<worldbody>` 下，以世界坐标表示位置和朝向。
+面向极简可执行物理场景描述子的研究项目。当前提供 MuJoCo 场景生成、RGB-D 与静态 XML 导出、VLM 重建和重渲染评估。数据管线从 8 类内置场景生成器制备 `RGB + 深度图 + 相机标定 → 静态 MJCF XML` 训练对。当前 flat 版本将所有 geom 直接放在 `<worldbody>` 下，以世界坐标表示位置和朝向。
 
 ## XML 版本与分支
 
@@ -44,7 +44,7 @@ uv sync --locked
 
 ### Headless 渲染
 
-Linux 默认使用 EGL，无需桌面、X server 或 `DISPLAY`。Python 包之外，需要本机可用的 GPU 驱动及 EGL/OpenGL 系统库。Ubuntu/Debian 可安装：
+Linux 渲染入口统一使用 EGL，无需桌面、X server 或 `DISPLAY`。Python 包之外，需要本机可用的 GPU 驱动及 EGL/OpenGL 系统库。Ubuntu/Debian 可安装：
 
 ```bash
 sudo apt-get update
@@ -61,27 +61,21 @@ export __EGL_VENDOR_LIBRARY_FILENAMES="$PWD/config/nvidia_egl.json"
 
 该配置要求本机能找到 `libEGL_nvidia.so.0`，仅用于此类注册缺失问题，依据 [libglvnd ICD discovery](https://github.com/NVIDIA/libglvnd/blob/master/src/EGL/icd_enumeration.md#icd-discovery)。正常环境无需设置。
 
-无 GPU 时可使用 OSMesa 软件渲染：
-
-```bash
-sudo apt-get install -y libosmesa6
-MUJOCO_GL=osmesa uv run --locked physspec-datagen generate --config config/dataset_demo.json
-```
-
-也可以 `source scripts/env/activate.sh` 后直接运行 `python` 或 `physspec-datagen`。该脚本激活 `.venv` 并将未设置的 `MUJOCO_GL` 默认为 `egl`；不会选择 GPU 或覆盖 EGL vendor 配置。MuJoCo 安装方式见 [官方 Python 文档](https://mujoco.readthedocs.io/en/stable/python.html#installation)。
+也可以 `source scripts/env/activate.sh` 后直接运行 `python` 或 `physspec-datagen`。该脚本激活 `.venv` 并设置 `MUJOCO_GL=egl`。MuJoCo 安装方式见 [官方 Python 文档](https://mujoco.readthedocs.io/en/stable/python.html#installation)。
 
 ## 目录职责
 
 | 目录 | 作用 |
 |---|---|
-| `src/datagen/` | 场景生成、静态 XML 导出、RGB-D 渲染、数据打包与检查 |
+| `src/datagen/` | 场景生成、静态 XML 导出、RGB-D 渲染与训练清单写入 |
 | `src/recon/` | 单场景实验的输入导出、方法接口和统一评估 |
 | `src/recon/methods/` | 各重建方法自己的 pipeline，例如 `deepseek/pipeline.py` |
 | `src/utils/` | 共享工具，`paths.py` 负责定位项目根目录、创建实验输出目录 |
-| `assets/` | 输入场景和可复用资源 |
+| `assets/` | 单场景重建和视频导出使用的示例场景 |
 | `config/` | 数据集配置与可选 EGL 配置 |
 | `scripts/env/` | 环境安装和激活入口 |
 | `scripts/render/` | 仿真视频导出 |
+| `scripts/data/` | `check_dataset.py` 检查已生成的数据集并写入验收报告 |
 | `tests/` | 数据管线和单场景接口测试 |
 | `docs/` | 数据格式、使用说明和历史实验记录 |
 | `outputs/` | 按日期和类别归档的实验产物，不随 Git 上传 |
@@ -91,26 +85,24 @@ MUJOCO_GL=osmesa uv run --locked physspec-datagen generate --config config/datas
 
 ## 数据生成与检查
 
-在项目根目录运行以下命令。`--output` 指定本次新建的数据目录，省略时程序会自动创建目录并打印路径。
+在项目根目录运行以下命令。配置文件中的 `families` 选择场景家族，`scenes_per_family` 设置每类生成的场景数，`views_per_scene` 设置每个场景的环绕拍摄视角数。`--output` 指定本次新建的数据目录，省略时程序会自动创建目录并打印路径。
 
 ```bash
-# 生成 24 个场景、48 条双图样本，然后检查这批数据
+# 生成 24 个场景、48 条双图样本
 uv run --locked physspec-datagen generate --config config/dataset_demo.json --output outputs/demo
-uv run --locked physspec-datagen check outputs/demo --render-limit 32
+
+# 按需验收已有数据集，报告写入 outputs/demo/check.json
+uv run --locked python scripts/data/check_dataset.py outputs/demo --render-limit 32
 
 # Pilot：1,000 个场景、4,000 条双图样本
 uv run --locked physspec-datagen generate --config config/dataset_pilot.json --workers 2
-
-# 导入已有场景，截取两个时刻
-uv run --locked physspec-datagen convert assets/scenes/smoke.xml --times 0 0.6 --cameras demo
-
-# 数据迁移后，重建训练 JSONL 中的绝对图像路径
-uv run --locked physspec-datagen pack /path/to/dataset
 ```
+
+`generate` 在生成数据时写出 `train.jsonl`、`val.jsonl` 和 `test.jsonl`。清单中的图片路径都相对于清单所在目录。整份数据目录移动后，仍可从新位置读取图片。每条样本的英文提示词使用[训练提示词模板](src/datagen/training_prompt.toml)。
 
 标签仅包含 plane、sphere、capsule、cylinder、ellipsoid、box 六种静态基本体。所有 geom 直接位于 `<worldbody>` 下，`pos`、`quat` 分别表示世界位置和朝向；不含 `<body>`、`<asset>`、外观、关节或动力学参数。导出器按几何内容排序，连续命名为 `g0000`、`g0001`，数值最多保留 6 位小数。
 
-源场景可以使用嵌套 body、关节、include、材质和纹理，导出器在指定时刻固定几何世界位姿。包含 mesh 或 heightfield 几何时会明确报错。每个视角一条样本，按场景划分 train/val/test。规范化规则、可见性处理和检查标准见 [数据管线文档](docs/data_pipeline_v1.md#标签规范化)。`pack` 和 `check` 要求数据版本为 `1.2.0`；其他版本或缺少版本字段的数据需重新生成，`pack` 只重建训练文件与图像路径，不转换标签。
+生成器将仿真推进到 `snapshot_seconds` 指定的时刻，再导出几何体的世界位姿。每个视角产生一条样本，同一场景的所有视角都归入同一划分。验收脚本要求数据版本为 `1.2.0`。其他版本或缺少版本字段的数据需重新生成。规范化规则、可见性处理和检查标准见 [数据管线文档](docs/data_pipeline_v1.md#标签规范化)。
 
 ## 视频导出
 
@@ -200,6 +192,6 @@ DeepSeek 默认模型为 `deepseek-flash`，可通过 `--options` 中的 `model`
 MUJOCO_GL=egl uv run --locked python -m unittest discover -s tests -v
 ```
 
-没有 GPU 时将 `MUJOCO_GL` 改为 `osmesa`。实验默认输出到 `outputs/YYYY-MM-DD/<category>/<HHMMSS>_<label>/`，时间使用 `Asia/Shanghai`。数据管线用 `--output`，其他入口用 `--output-dir` 指定目录，已有非空目录不会被覆盖。XML、图像、深度、视频、请求和指标保留在各自运行目录中。
+实验默认输出到 `outputs/YYYY-MM-DD/<category>/<HHMMSS>_<label>/`，时间使用 `Asia/Shanghai`。数据管线用 `--output`，其他入口用 `--output-dir` 指定目录，已有非空目录不会被覆盖。XML、图像、深度、视频、请求和指标保留在各自运行目录中。
 
 已完成的重建实验与数据管线验证见 [历史实验记录](docs/experiments.md)。其中的输出链接指向本地归档，克隆仓库不会下载这些产物。

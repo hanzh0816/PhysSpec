@@ -1,0 +1,30 @@
+template = """
+RGB image: <image>
+Encoded metric depth image: <image>
+
+Reconstruct the scene. Output only MJCF XML that MuJoCo can compile, without commentary or Markdown.
+Use meters in the world frame, with +Z up. In the OpenCV camera frame, +X points right, +Y down, and +Z forward.
+T_world_camera_cv transforms camera coordinates to world coordinates. Depth is the distance along the camera's optical axis.
+Camera calibration: {calibration}
+Depth encoding: {depth_encoding}
+{scope}
+
+Use <mujoco model="static_scene"> as the root, with worldbody as its only child.
+Place each geom directly under worldbody. Omit body elements.
+Write geom attributes in this order: name, type, pos, quat, size.
+Express pos in world coordinates and quat as the world orientation in w x y z order.
+Use MuJoCo's size convention, including half-extents for boxes.
+Use only these geom types: plane, sphere, capsule, cylinder, ellipsoid, box.
+Omit cameras, lights, textures, colors, mass, friction, and joints. Omit asset, mesh, and hfield elements.
+
+For spheres, set quat to 1 0 0 0.
+For cylinders and capsules, choose the direction of the symmetry axis so that its first nonzero component is positive.
+To fix the rotation about that axis, choose the world axis least aligned with it and project that world axis onto the plane perpendicular to the symmetry axis. Use the normalized projection as the local X axis.
+Choose the sign of each quaternion so that its first nonzero component is positive.
+Write numbers with at most six decimal places. Strip trailing zeros from the fractional part and write negative zero as 0.
+List planes first, then sort by type alphabetically. Within each type, sort numerically by pos, then size, then quat.
+Name the sorted geoms consecutively: g0000, g0001, and so on."""
+
+[scope]
+visible = "Include only geoms with visible pixels in this view. Reconstruct the full shape of each partially occluded primitive."
+all = "Reconstruct the entire scene, including fully occluded geoms."
