@@ -26,14 +26,39 @@
     → 生成 MJCF，推进到 snapshot_seconds，运行 mj_forward
     → 读取 geom 世界位姿、规范化数字与排序
     → scene.xml：完整平铺静态几何
-    → 多视角 RGB-D + K + 相机外参 + geom segmentation
+    → 分层采样相机，通过构图检查后保存 RGB-D + K + 外参 + geom segmentation
     → 根据可见性选择 target.xml
     → train.jsonl / val.jsonl / test.jsonl
 ```
 
 每个视角是一条双图训练样本，不把多个视角拼在一个输入中。默认只输出至少有 1 个可见像素的 geom；部分遮挡的 geom 仍输出其完整基本体。完整静态场景另存在 `scene.xml`，便于后续改为多视角或全场景补全任务。`target_scope="all"` 可直接训练完整场景补全，但其中会包含单帧不可见结构。
 
-程序化场景覆盖基本体组合、楼梯、桌面物品、书架、房间家具、障碍地形、门/摆/抽屉、动态箱体堆叠。每个 seed 改变几何、尺寸和布局。相机随机化与可选外观随机化产生不同观测。
+程序化场景共有 20 个家族。`families` 明确选择需要生成的家族，每个家族生成 `scenes_per_family` 个实例；每个 seed 改变几何、尺寸和布局。
+
+| 家族 | 场景内容 |
+|---|---|
+| `primitives` | 基本体组合 |
+| `stairs` | 楼梯与平台 |
+| `tabletop` | 桌面与物品 |
+| `shelves` | 多层书架与物品 |
+| `room` | 房间与家具 |
+| `obstacles` | 障碍地形与平衡结构 |
+| `articulated` | 门、摆和抽屉 |
+| `stack` | 动态箱体堆叠 |
+| `dining` | 餐桌、座椅与餐桌物品 |
+| `living_room` | 客厅家具与摆设 |
+| `bedroom` | 卧室家具与床边物品 |
+| `office` | 办公桌、座椅与办公用品 |
+| `kitchen` | 厨房台面、柜体与器具 |
+| `workbench` | 工作台与工具物品 |
+| `storage` | 仓储货架与箱体 |
+| `display` | 陈列台与展品 |
+| `containers` | 容器与内部物品 |
+| `ramps` | 坡道与平台 |
+| `railings` | 栏杆与支撑结构 |
+| `columns` | 立柱与顶部结构 |
+
+相机采样与可选外观随机化使用独立随机数流，因此外观扰动不改变相机候选序列。
 
 ## 标签规范化
 
@@ -74,13 +99,31 @@ g = round(1 + 254 × (1 - clip((d - near) / (far - near), 0, 1)))
 
 示例配置范围为 0.1–16 m，约 6.26 cm/档；范围外的有效深度会饱和。`camera.json` 记录范围、公式及饱和像素数量。原始深度始终保留，后面更换深度编码不需要重新仿真。这版灰度输入适合建立基线，不等于毫米级输入。
 
-每个场景使用自动环绕相机拍摄 `views_per_scene` 个视角。相机内参根据实际渲染视锥计算，像素中心从 `(0,0)` 开始。训练输入使用 OpenCV 坐标：X 右、Y 下、Z 前；`T_world_camera_cv` 将相机点变换到世界坐标。相机 JSON 另存实际渲染相机，供 XML 重渲染复用。提示词内标定保留 6 位小数，JSON 文件保留完整数值。
+每个场景拍摄严格等于 `views_per_scene` 的视角数。采样将环绕方位角划分为槽位，并结合三个俯角层分层覆盖，再在层内扰动相机方向与距离。Demo 使用 6 个视角，Pilot 使用 12 个视角，覆盖相同场景快照的不同方向和高度。
+
+两份示例配置仅显式覆盖下面三项，其余相机参数使用生成器默认值：
+
+```json
+"view_sampling": {
+  "elevation_degrees": [-40, -15],
+  "min_content_fraction": 0.03,
+  "max_attempts": 32
+}
+```
+
+`elevation_degrees` 使用 MuJoCo 的相机 elevation 约定，负值对应向下俯看。采样还检查相机实际位姿：相机高于地面至少 0.15 m，视线斜向下，俯角不超过 50°。有墙的场景排除墙背面的观察位置，避免从墙外透过背面观察室内。
+
+每个候选相机先渲染并检查构图：非房间墙体、非 plane 几何的可见像素至少占全图 3%，且至少看见两个内容 geom。房间墙体按 `*_wall` 或 `wall_*` 名称识别；收纳箱的侧板仍是有效内容。图像四周约 1% 宽的边框内，非 plane 前景像素不得超过全图的 0.5%，以排除明显裁切。未通过的候选会重试，每个视角最多尝试 `max_attempts` 次；仍不能满足条件时生成报错，不跳过视角或缩减样本数。
+
+`sample.json` 和 `camera.json` 的 `view_sampling` 保存方位角、elevation、距离、分层编号与尝试次数；其 `quality` 保存实际相机高度、向下俯角、前景/内容/边框像素占全图比例，以及墙体内侧和场景包围球外侧检查结果。`summary.json.view_quality` 汇总整份数据的最小内容占比、最大边框占比、最小相机高度、俯角范围和拒绝候选数。
+
+相机内参根据实际渲染视锥计算，像素中心从 `(0,0)` 开始。训练输入使用 OpenCV 坐标：X 右、Y 下、Z 前；`T_world_camera_cv` 将相机点变换到世界坐标。相机 JSON 另存实际渲染相机，供 XML 重渲染复用。提示词内标定保留 6 位小数，JSON 文件保留完整数值。
 
 ## 数据集划分与规模
 
-`dataset_demo.json`：8 类 × 3 个场景 × 2 个视角，48 条 320×240 样本，用于检查管线。
+`dataset_demo.json`：20 类 × 3 个场景 × 6 个视角，共 60 个场景、360 条 320×240 样本，用于检查管线。每类场景分配为 1 train、1 val、1 test，合计每个划分各 120 条样本。
 
-`dataset_pilot.json`：8 类 × 125 个场景 × 4 个视角，4,000 条 640×480 样本。每类按场景划分 101/12/12，合计 3,232 train、384 val、384 test。
+`dataset_pilot.json`：20 类 × 125 个场景 × 12 个视角，共 2,500 个场景、30,000 条 640×480 样本。每类按场景划分 101/12/12，合计 24,240 train、2,880 val、2,880 test。
 
 配置中的 `split` 依次指定 train、val 和 test 的比例。每个家族先按场景分配，再生成视角，因此同一场景的不同视角和外观扰动都归入同一划分。示例测试集包含同一场景家族下的未见 seed。改变场景总数会重新分配 split；做规模曲线时应固定一份独立验证/测试集，扩展训练集时排除这些 seed。
 
@@ -122,9 +165,9 @@ uv run --locked physspec-datagen generate --config config/dataset_pilot.json --w
         ├── depth.png              # VLM 输入
         ├── depth_m.npy / depth_mm.png
         ├── segmentation.npy       # 源 geom ID，-1 为背景
-        ├── camera.json
+        ├── camera.json            # 标定、实际渲染相机、采样质量
         ├── target.xml             # 当前视角的监督标签
-        └── sample.json            # 当前视角记录、可见与选中的源 geom ID
+        └── sample.json            # 当前视角记录、源 geom ID、采样质量
 ```
 
 `scene.json` 的 `geoms` 由 `geom_records` 记录源 geom 信息与快照世界位姿；样本中的 `visible_geom_ids`、`target_geom_ids` 和分割图使用源模型的 geom ID。这些信息用于筛选和核对，不进入 VLM 用户消息。`gNNNN` 是当前 XML 排序后的名称，不是源 ID；flat 版本不生成对象树或额外名称映射。

@@ -1,10 +1,15 @@
 {
   "name": "v1_demo",
   "seed": 20261203,
-  "families": ["primitives", "stairs", "tabletop", "shelves", "room", "obstacles", "articulated", "stack"],
+  "families": ["primitives", "stairs", "tabletop", "shelves", "room", "obstacles", "articulated", "stack", "dining", "living_room", "bedroom", "office", "kitchen", "workbench", "storage", "display", "containers", "ramps", "railings", "columns"],
   "scenes_per_family": 3,
   "snapshot_seconds": 0.4,
-  "views_per_scene": 2,
+  "views_per_scene": 6,
+  "view_sampling": {
+    "elevation_degrees": [-40, -15],
+    "min_content_fraction": 0.03,
+    "max_attempts": 32
+  },
   "width": 320,
   "height": 240,
   "fovy": 45,

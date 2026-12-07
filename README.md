@@ -1,6 +1,6 @@
 # PhysSpec
 
-面向极简可执行物理场景描述子的研究项目。当前提供 MuJoCo 场景生成、RGB-D 与静态 XML 导出、VLM 重建和重渲染评估。数据管线从 8 类内置场景生成器制备 `RGB + 深度图 + 相机标定 → 静态 MJCF XML` 训练对。当前 flat 版本将所有 geom 直接放在 `<worldbody>` 下，以世界坐标表示位置和朝向。
+面向极简可执行物理场景描述子的研究项目。当前提供 MuJoCo 场景生成、RGB-D 与静态 XML 导出、VLM 重建和重渲染评估。数据管线从 20 类内置场景生成器制备 `RGB + 深度图 + 相机标定 → 静态 MJCF XML` 训练对。当前 flat 版本将所有 geom 直接放在 `<worldbody>` 下，以世界坐标表示位置和朝向。
 
 ## XML 版本与分支
 
@@ -85,20 +85,22 @@ export __EGL_VENDOR_LIBRARY_FILENAMES="$PWD/config/nvidia_egl.json"
 
 ## 数据生成与检查
 
-在项目根目录运行以下命令。配置文件中的 `families` 选择场景家族，`scenes_per_family` 设置每类生成的场景数，`views_per_scene` 设置每个场景的环绕拍摄视角数。`--output` 指定本次新建的数据目录，省略时程序会自动创建目录并打印路径。
+在项目根目录运行以下命令。配置文件中的 `families` 选择场景家族，`scenes_per_family` 设置每类生成的场景数，`views_per_scene` 设置每个场景的拍摄视角数。当前 20 类包括基本体、楼梯、桌面、书架、房间、障碍、关节与堆叠，以及餐厅、客厅、卧室、办公室、厨房、工作台、仓储、陈列、容器、坡道、栏杆和立柱。`--output` 指定本次新建的数据目录，省略时程序会自动创建目录并打印路径。
 
 ```bash
-# 生成 24 个场景、48 条双图样本
+# Demo：20 类 × 3 个场景 × 6 个视角，60 个场景、360 条双图样本
 uv run --locked physspec-datagen generate --config config/dataset_demo.json --output outputs/demo
 
 # 按需验收已有数据集，报告写入 outputs/demo/check.json
 uv run --locked python scripts/data/check_dataset.py outputs/demo --render-limit 32
 
-# Pilot：1,000 个场景、4,000 条双图样本
+# Pilot：20 类 × 125 个场景 × 12 个视角，2,500 个场景、30,000 条双图样本
 uv run --locked physspec-datagen generate --config config/dataset_pilot.json --workers 2
 ```
 
 `generate` 在生成数据时写出 `train.jsonl`、`val.jsonl` 和 `test.jsonl`。清单中的图片路径都相对于清单所在目录。整份数据目录移动后，仍可从新位置读取图片。每条样本的英文提示词使用[训练提示词模板](src/datagen/training_prompt.toml)。
+
+视角按方位角槽位和三个俯角层分层采样，默认配置俯角为 −40° 至 −15°。相机高于地面至少 0.15 m，斜向下观察，向下俯角最多 50°；候选视角排除房间墙背面，要求非房间墙体、非 plane 内容覆盖至少 3% 的画面，并检查边缘裁切。每个视角最多尝试 32 次，失败会报错，不减少配置要求的视角数。`camera.json` 和 `sample.json` 保留采样质量记录；相机采样与外观随机化使用独立随机数流。细节见[深度与相机](docs/data_pipeline_v1.md#深度与相机)。
 
 标签仅包含 plane、sphere、capsule、cylinder、ellipsoid、box 六种静态基本体。所有 geom 直接位于 `<worldbody>` 下，`pos`、`quat` 分别表示世界位置和朝向；不含 `<body>`、`<asset>`、外观、关节或动力学参数。导出器按几何内容排序，连续命名为 `g0000`、`g0001`，数值最多保留 6 位小数。
 
