@@ -24,3 +24,6 @@ physspec-scene = "recon.__main__:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["datagen", "datagen.*", "recon", "recon.*", "utils", "utils.*"]
+
+[tool.setuptools.package-data]
+"recon.methods.deepseek" = ["reconstruction_prompt.toml"]

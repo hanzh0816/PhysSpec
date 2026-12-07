@@ -1,0 +1,45 @@
+template = """
+Reconstruct the static 3D scene in the two supplied aligned images as a standalone MuJoCo MJCF \
+XML document.
+
+Image 1 is RGB. Image 2 is an 8-bit metric-depth visualization, NOT a natural RGB image. Its \
+exact near/far grayscale mapping and invalid value are in camera calibration below. Bright \
+pixels are nearer; black is invalid background. A sparse table of the ORIGINAL metric depth is \
+also provided. No reference object dimensions, positions, XML, or object list are supplied.
+
+Goal: approximate the visible geometry, poses, spatial arrangement, and coarse colors using a \
+compact set of box/sphere/capsule/cylinder/plane primitives. All objects must be static: no \
+joint/freejoint, actuators, or moving bodies. Do not invent hidden dynamics or infer exact \
+mass/friction from the images. Infer geometry from the observations. Preserve visible thin \
+structures where feasible.
+
+Coordinate conventions: distances are meters, the world is Z-up, the observed ground plane \
+defines world z=0. Calibration gives the camera pose in this world frame. Camera local +X points \
+right, +Y up, and viewing direction is -Z. Image pixels have u increasing right and v increasing \
+down. Depth z is positive optical-axis depth, NOT radial distance. For a valid pixel use \
+X=(u-cx)*z/fx, Y=-(v-cy)*z/fy, Z=-z in camera coordinates, then \
+p_world=position_world_m+rotation_camera_to_world@[X,Y,Z].
+
+MJCF requirements:
+- Return only one complete <mujoco>...</mujoco> XML document; no Markdown or prose.
+- Use <compiler angle="degree"/>. Put primitive geoms in <worldbody> or fixed bodies. Names must \
+be unique.
+- Box size is HALF extents. Sphere size is radius; cylinder/capsule size is radius and \
+half-length. A capsule may instead use fromto plus radius. Quaternions are w x y z.
+- Use explicit rgba for coarse colors. A simple plane for ground is sufficient. Avoid \
+checkerboard texture overfitting.
+- No external files, include, plugin, meshes, hfields, skins, flex, or embedded executable code. \
+Do not reference unknown materials.
+- Include this exact fixed camera under worldbody so the reconstruction can be rendered at the \
+calibrated view:
+{camera_xml}
+- Include <visual><global offwidth="{width}" offheight="{height}"/></visual> and a reasonable \
+light.
+
+Camera calibration:
+{calibration}
+
+Sparse metric-depth samples (rows correspond to v_pixels, columns to u_pixels; null means no \
+valid depth):
+{depth_samples}
+"""

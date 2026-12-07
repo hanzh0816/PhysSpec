@@ -147,6 +147,8 @@ uv run --locked physspec-recon run deepseek --input outputs/example/case/input \
 
 `deepseek` 选择 `src/recon/methods/deepseek/pipeline.py`，运行前需在环境中设置 `DEEPSEEK_API_KEY`。方法从 `--input` 读取三个观测文件，将米制深度转成灰度预览和 24×16 的深度采样表，再连同 RGB 和相机标定发送给模型。`reasoning_effort="none"` 关闭该次请求的思考模式，`max_tokens=8192` 设置输出 token 上限。
 
+运行目录中的 `prompt.txt` 保存本次实际发送的英文提示词，包含当前观测的相机参数和深度采样。编辑方法指令请修改 [DeepSeek 重建提示词模板](src/recon/methods/deepseek/reconstruction_prompt.toml)。
+
 收到完整响应后，方法把模型给出的 MJCF 提取到 `outputs/example/deepseek/predicted.xml`，原始响应保存在同目录的 `response.json`。如果手头已有符合下表格式的标定 RGB-D，可以直接把观测目录传给 `--input`，从这一步开始。
 
 ### 3. `evaluate` 用同一相机视角检验预测
