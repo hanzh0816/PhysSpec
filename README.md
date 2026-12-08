@@ -6,17 +6,18 @@
 
 | 分支 | 数据版本 | 标签形式 |
 |---|---|---|
-| `codex/xml-flat` | `1.2.0` | 平铺 geom，直接记录世界位姿；当前开发分支 |
+| `main` | `1.2.0` | 平铺 geom，直接记录世界位姿；开发主线 |
+| `codex/xml-flat` | `1.2.0` | flat 分支，与主线共享平铺 XML schema |
 | `codex/xml-structured` | `1.1.0` | 保留已有嵌套 body、对象原点与相对坐标实现 |
 
-两个分支都使用 `src/datagen/`、`src/recon/` 和 `src/utils/` 模块布局。切换方式：
+各分支都使用 `src/datagen/`、`src/recon/`、`src/finetune/` 和 `src/utils/` 模块布局。切换方式：
 
 ```bash
 git switch codex/xml-structured
-git switch codex/xml-flat
+git switch main
 ```
 
-后续开发在 `codex/xml-flat` 进行。以下数据说明对应 flat `1.2.0`；两种版本的数据分别生成和使用。
+后续公共功能在 `main` 开发，XML 变体分支通过 rebase 同步主线。以下数据说明对应 flat `1.2.0`；两种版本的数据分别生成和使用。
 
 ## 环境配置
 
@@ -69,6 +70,7 @@ export __EGL_VENDOR_LIBRARY_FILENAMES="$PWD/config/nvidia_egl.json"
 |---|---|
 | `src/datagen/` | 场景生成、静态 XML 导出、RGB-D 渲染与训练清单写入 |
 | `src/recon/` | 单场景实验的输入导出、方法接口和统一评估 |
+| `src/finetune/` | ms-swift VLM 微调、配置覆盖、数据路径适配与实验归档 |
 | `src/recon/methods/` | 各重建方法自己的 pipeline，例如 `deepseek/pipeline.py` |
 | `src/utils/` | 共享工具，`paths.py` 负责定位项目根目录、创建实验输出目录 |
 | `assets/` | 单场景重建和视频导出使用的示例场景 |
@@ -81,8 +83,9 @@ export __EGL_VENDOR_LIBRARY_FILENAMES="$PWD/config/nvidia_egl.json"
 | `outputs/` | 按日期和类别归档的实验产物，不随 Git 上传 |
 | `reports/` | 周报、阶段汇报和总结的 HTML 文档，不随 Git 上传 |
 | `.venv/` | uv 管理的 Python 环境，不随 Git 上传 |
+| `.venv-vlm/` | 独立的 VLM 训练环境，不随 Git 上传 |
 
-命令行入口为 `physspec-datagen` 和 `physspec-recon`。旧命令 `physspec-data`、`physspec-scene` 作为别名保留。
+命令行入口为 `physspec-datagen`、`physspec-recon` 和 `physspec-finetune`。旧命令 `physspec-data`、`physspec-scene` 作为别名保留。
 
 周报、阶段汇报和总结统一提供可直接打开的 HTML，保存为 `reports/YYYY-MM-DD-topic/index.html`。优先使用内联样式与内嵌图片，方便独立分享；有附属文件时放在同目录。整个 `reports/` 目录由 Git 忽略。
 
@@ -108,6 +111,25 @@ uv run --locked physspec-datagen generate --config config/dataset_pilot.json --w
 标签仅包含 plane、sphere、capsule、cylinder、ellipsoid、box 六种静态基本体。所有 geom 直接位于 `<worldbody>` 下，`pos`、`quat` 分别表示世界位置和朝向；不含 `<body>`、`<asset>`、外观、关节或动力学参数。导出器按几何内容排序，连续命名为 `g0000`、`g0001`，数值最多保留 6 位小数。
 
 生成器将仿真推进到 `snapshot_seconds` 指定的时刻，再导出几何体的世界位姿。每个视角产生一条样本，同一场景的所有视角都归入同一划分。验收脚本要求数据版本为 `1.2.0`。其他版本或缺少版本字段的数据需重新生成。规范化规则、可见性处理和检查标准见 [数据管线文档](docs/data_pipeline_v1.md#标签规范化)。
+
+## VLM 微调
+
+使用与数据生成环境独立的 `.venv-vlm`，通过 ms-swift 对 Qwen3-VL-4B-Instruct 做 LLM LoRA 微调。训练依赖在 `requirements/vlm.txt` 中声明兼容要求，不固定为所有服务器共用的版本；安装脚本支持按机器选择 Python、PyTorch 源和依赖约束。每次实验记录实际依赖版本。
+
+```bash
+# 在训练服务器的项目根目录执行
+bash scripts/env/setup_vlm.sh
+source scripts/env/activate_vlm.sh
+
+# 配置固定默认值，重复 --set 覆盖本次运行的参数
+CUDA_VISIBLE_DEVICES=0 python -m finetune \
+  --config config/finetune/qwen3_vl_4b_lora.json \
+  --set swift.learning_rate=5e-5
+```
+
+默认配置指向 Delta 的模型和 pilot 数据目录；在其他服务器上通过配置或 `--set` 修改路径。默认冻结视觉编码器和多模态连接层，只训练语言模型的 LoRA。每次运行保存合并后的配置、ms-swift 完整参数、Trainer 参数、环境信息、日志和 checkpoint。数据清单中的相对图片路径按各自清单目录解析，源数据保持不变。
+
+详细配置、短训练验证、多卡启动和实验产物见 [微调使用说明](docs/finetuning.md)。
 
 ## 视频导出
 
