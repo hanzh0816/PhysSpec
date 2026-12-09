@@ -1,217 +1,71 @@
-"""Prepare an auditable run and capture its isolated training process."""
+"""Prepare an experiment and launch its training process."""
 
 import argparse
-import importlib.metadata
 import json
 import os
 from pathlib import Path
-import platform
-import subprocess
 import sys
 
 from utils.paths import create_output_dir
 
-from .config import load_config, timestamp, write_json
+from .config import load_config, write_json
 from .data import prepare_split
-
-ENVIRONMENT_KEYS = (
-    "CUDA_VISIBLE_DEVICES",
-    "CUDA_DEVICE_ORDER",
-    "IMAGE_MAX_TOKEN_NUM",
-    "VIDEO_MAX_TOKEN_NUM",
-    "IMAGE_MIN_TOKEN_NUM",
-    "SPATIAL_MERGE_SIZE",
-    "MAX_PIXELS",
-    "HF_HOME",
-    "HF_HUB_OFFLINE",
-    "TRANSFORMERS_OFFLINE",
-    "TOKENIZERS_PARALLELISM",
-    "PYTORCH_CUDA_ALLOC_CONF",
-    "OMP_NUM_THREADS",
-    "PYTHONPATH",
-)
-PACKAGES = (
-    "ms-swift",
-    "torch",
-    "torchvision",
-    "transformers",
-    "peft",
-    "accelerate",
-    "datasets",
-    "deepspeed",
-    "flash-attn",
-    "qwen-vl-utils",
-)
-
-
-def environment_snapshot(configured):
-    versions = {}
-    for name in PACKAGES:
-        try:
-            versions[name] = importlib.metadata.version(name)
-        except importlib.metadata.PackageNotFoundError:
-            versions[name] = None
-    return {
-        "python": sys.version,
-        "executable": sys.executable,
-        "platform": platform.platform(),
-        "hostname": platform.node(),
-        "cwd": str(Path.cwd()),
-        "packages": versions,
-        "installed_packages": dict(
-            sorted(
-                (distribution.metadata["Name"], distribution.version)
-                for distribution in importlib.metadata.distributions()
-                if distribution.metadata["Name"]
-            )
-        ),
-        "configured_env": configured,
-        "inherited_env": {
-            key: os.environ[key] for key in ENVIRONMENT_KEYS if key in os.environ
-        },
-    }
 
 
 def prepare_run(config_path, expressions=(), output_dir=None):
-    if int(os.environ.get("WORLD_SIZE", "1")) > 1:
-        raise ValueError(
-            "Invoke the launcher directly with --nproc-per-node N, not inside torchrun"
-        )
-    config_path = Path(config_path).expanduser().resolve()
-    source, config, changes = load_config(config_path, expressions)
+    config = load_config(Path(config_path).expanduser(), expressions)
     output = create_output_dir(
         Path(output_dir) if output_dir else None, "finetune", config["name"]
     )
-    write_json(output / "source_config.json", source)
-    write_json(
-        output / "overrides.json",
-        {"config_path": str(config_path), "set": changes, "output_dir": str(output)},
-    )
-    write_json(output / "environment.json", environment_snapshot(config["env"]))
-    (output / "train.log").touch()
-    write_json(
-        output / "status.json", {"state": "preparing", "updated_at": timestamp()}
-    )
-    try:
-        manifest = {}
-        for split in ("train", "validation"):
-            paths = config["dataset"][split]
-            if paths:
-                filename = "train.jsonl" if split == "train" else "val.jsonl"
-                manifest[split] = prepare_split(
-                    paths,
-                    output / "data" / filename,
-                    config["dataset"][split + "_limit"],
-                )
-        config["swift"].update(
-            {
-                "output_dir": str(output),
-                "add_version": False,
-                "dataset": [manifest["train"]["path"]],
-                "val_dataset": [manifest["validation"]["path"]]
-                if "validation" in manifest
-                else [],
-                "split_dataset_ratio": 0.0,
-            }
-        )
-        write_json(output / "dataset_manifest.json", manifest)
-        write_json(output / "resolved_config.json", config)
-        write_json(
-            output / "status.json",
-            {
-                "state": "prepared",
-                "framework_arguments_validated": False,
-                "updated_at": timestamp(),
-            },
-        )
-    except Exception as error:
-        write_json(
-            output / "status.json",
-            {
-                "state": "failed",
-                "stage": "preparation",
-                "error": str(error),
-                "updated_at": timestamp(),
-            },
-        )
-        raise
-    return output
+    dataset = config["dataset"]
+    train_path = output / "data" / "train.jsonl"
+    val_path = output / "data" / "val.jsonl"
+    prepare_split(dataset["train"], train_path, dataset.get("train_limit"))
+    prepare_split(dataset["validation"], val_path, dataset.get("validation_limit"))
 
-
-def launch_training(output, nproc_per_node=1):
-    config = json.loads((output / "resolved_config.json").read_text())
-    environment = os.environ.copy()
-    environment.update(config["env"])
-    environment["PYTHONUNBUFFERED"] = "1"
-    command = [sys.executable, "-m", "finetune", "--worker", str(output)]
-    if nproc_per_node > 1:
-        command = [
-            sys.executable,
-            "-m",
-            "torch.distributed.run",
-            "--standalone",
-            "--nproc_per_node",
-            str(nproc_per_node),
-            "-m",
-            "finetune",
-            "--worker",
-            str(output),
-        ]
-    write_json(
-        output / "command.json",
-        {"argv": command, "cwd": str(Path.cwd()), "nproc_per_node": nproc_per_node},
+    swift = config["swift"]
+    swift.update(
+        {
+            "output_dir": str(output),
+            "add_version": False,
+            "dataset": [str(train_path)],
+            "val_dataset": [str(val_path)],
+            "split_dataset_ratio": 0.0,
+        }
     )
-    with (output / "train.log").open("a", buffering=1) as log:
-        with subprocess.Popen(
-            command,
-            env=environment,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-            bufsize=1,
-        ) as process:
-            try:
-                for line in process.stdout:
-                    log.write(line)
-                    print(line, end="", flush=True)
-                returncode = process.wait()
-            except KeyboardInterrupt:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
-                write_json(
-                    output / "status.json",
-                    {"state": "interrupted", "updated_at": timestamp()},
-                )
-                raise
-    if returncode:
-        status = json.loads((output / "status.json").read_text())
-        if status["state"] != "failed":
-            write_json(
-                output / "status.json",
-                {
-                    "state": "failed",
-                    "returncode": returncode,
-                    "updated_at": timestamp(),
-                },
-            )
-        raise RuntimeError(
-            f"Training process exited with code {returncode}; see {output / 'train.log'}"
-        )
+    batch_size = swift.get("per_device_train_batch_size")
+    accumulation = swift.get("gradient_accumulation_steps")
+    nproc_per_node = os.getenv("NPROC_PER_NODE", "1")
+    effective_batch_size = None
+    if (
+        type(batch_size) is int
+        and batch_size > 0
+        and type(accumulation) is int
+        and accumulation > 0
+        and nproc_per_node.isdecimal()
+        and int(nproc_per_node) > 0
+    ):
+        effective_batch_size = batch_size * accumulation * int(nproc_per_node)
+    summary = {
+        "name": config["name"],
+        "model": swift["model"],
+        "dataset": dataset,
+        "learning_rate": swift.get("learning_rate"),
+        "effective_batch_size": effective_batch_size,
+    }
+    for key in ("tuner_type", "lora_rank", "lora_alpha", "max_steps", "num_train_epochs"):
+        if key in swift:
+            summary[key] = swift[key]
+    write_json(output / "config.json", summary)
+    return output, config
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Run ms-swift SFT with archived configuration and data manifests"
-    )
+    parser = argparse.ArgumentParser(description="Prepare data and run ms-swift SFT")
     parser.add_argument(
         "--config",
         type=Path,
-        help="JSON configuration; relative paths resolve against the working directory",
+        help="Path to the training configuration JSON file",
     )
     parser.add_argument(
         "--set",
@@ -227,33 +81,34 @@ def main(argv=None):
         help="Use an empty directory instead of the dated default",
     )
     parser.add_argument(
-        "--nproc-per-node",
-        type=int,
-        default=1,
-        help="Training processes on this host; values above one use torchrun",
-    )
-    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Validate and prepare data without importing Swift or loading the model",
     )
-    parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
-    if options.worker:
-        from .worker import train
-
-        train(options.worker)
-        return
     if options.config is None:
         parser.error("--config is required")
-    if options.nproc_per_node < 1:
-        parser.error("--nproc-per-node must be positive")
-    output = prepare_run(options.config, options.overrides, options.output_dir)
+    output, config = prepare_run(options.config, options.overrides, options.output_dir)
     print(f"Experiment: {output}", flush=True)
     if options.dry_run:
-        print(
-            "Prepared data and resolved launcher configuration. Native Swift argument names/defaults are checked when training starts.",
-            flush=True,
-        )
+        print("Prepared data and saved the experiment configuration.", flush=True)
         return
-    launch_training(output, options.nproc_per_node)
+    environment = os.environ.copy()
+    environment.setdefault("SWANLAB_LOGDIR", str(output / "swanlog"))
+
+    command = [sys.executable, "-m", "swift.cli.main", "sft", "--output_dir", str(output)]
+    for key, value in config["swift"].items():
+        if key == "output_dir" or value is None:
+            continue
+        if key == "report_to" and value == []:
+            value = "none"
+        if isinstance(value, list):
+            command.extend([f"--{key}", *map(str, value)])
+        else:
+            encoded = (
+                json.dumps(value, ensure_ascii=False)
+                if isinstance(value, dict)
+                else str(value)
+            )
+            command.append(f"--{key}={encoded}")
+    os.execve(sys.executable, command, environment)

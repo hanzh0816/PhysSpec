@@ -1,6 +1,5 @@
-"""Build portable Swift manifests while preserving source examples."""
+"""Prepare Swift JSONL files with resolved image paths."""
 
-import hashlib
 import json
 from pathlib import Path
 from urllib.parse import urlparse
@@ -55,53 +54,26 @@ def normalize_record(record, source, line):
 
 
 def prepare_split(sources, output, limit=None):
-    """Limit deterministically across ordered sources; hash all source bytes."""
+    """Write up to limit examples in source order."""
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     total = 0
-    source_records = []
-    target_hash = hashlib.sha256()
     with output.open("wb") as target:
         for source in map(Path, sources):
-            digest = hashlib.sha256()
-            rows = selected = 0
+            if limit is not None and total >= limit:
+                break
             with source.open("rb") as stream:
                 for line, raw in enumerate(stream, 1):
-                    digest.update(raw)
                     if not raw.strip():
                         continue
-                    rows += 1
-                    if limit is not None and total >= limit:
-                        continue
-                    try:
-                        record = json.loads(raw)
-                    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-                        raise ValueError(
-                            f"{source}:{line}: invalid JSON: {error}"
-                        ) from error
-                    record = normalize_record(record, source, line)
+                    record = normalize_record(json.loads(raw), source, line)
                     encoded = (
                         json.dumps(record, ensure_ascii=False, separators=(",", ":"))
                         + "\n"
                     ).encode()
                     target.write(encoded)
-                    target_hash.update(encoded)
                     total += 1
-                    selected += 1
-            source_records.append(
-                {
-                    "path": str(source),
-                    "sha256": digest.hexdigest(),
-                    "rows": rows,
-                    "selected_rows": selected,
-                }
-            )
+                    if limit is not None and total >= limit:
+                        break
     if not total:
         raise ValueError(f"No training examples selected for {output.name}")
-    return {
-        "sources": source_records,
-        "path": str(output),
-        "rows": total,
-        "sha256": target_hash.hexdigest(),
-        "limit": limit,
-    }

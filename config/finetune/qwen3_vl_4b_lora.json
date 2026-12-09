@@ -1,14 +1,13 @@
 {
   "name": "qwen3-vl-4b-rgbd-lora",
   "dataset": {
-    "train": "/data3/hzh/phys_xml_data/2026-12-08_pilot_flat/data/train.jsonl",
-    "validation": "/data3/hzh/phys_xml_data/2026-12-08_pilot_flat/data/val.jsonl",
+    "train": "data/2026-12-08_pilot_flat/train.jsonl",
+    "validation": "data/2026-12-08_pilot_flat/val.jsonl",
     "train_limit": null,
     "validation_limit": null
   },
-  "env": {},
   "swift": {
-    "model": "/data3/hzh/models/Qwen3-VL-4B-Instruct",
+    "model": "./models/Qwen3-VL-4B-Instruct",
     "model_type": "qwen3_vl",
     "use_hf": true,
     "tuner_type": "lora",
@@ -51,7 +50,9 @@
     "save_steps": 250,
     "save_total_limit": 2,
     "save_only_model": false,
-    "report_to": ["tensorboard"],
+    "report_to": ["swanlab"],
+    "swanlab_project": "physspec",
+    "swanlab_mode": "local",
     "seed": 42,
     "data_seed": 42
   }

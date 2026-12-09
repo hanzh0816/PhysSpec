@@ -27,17 +27,24 @@ bash scripts/env/setup_vlm.sh \
 
 默认配置：[`config/finetune/qwen3_vl_4b_lora.json`](../config/finetune/qwen3_vl_4b_lora.json)。
 
-默认数据路径指向 Delta 的 `pilot_flat` 数据。训练读取 JSONL 中已有的提示词和 XML；切换 Git 分支不会改变训练标签。训练 structured XML 时，同时覆盖 `dataset.train` 和 `dataset.validation`，指向独立生成的 structured 数据。
+默认配置通过 `data/2026-12-08_pilot_flat/` 读取 Pilot 数据，通过 `models/Qwen3-VL-4B-Instruct/` 加载模型。数据和模型在项目外时，在项目根目录建立软链接即可。Git 忽略 `data` 和 `models` 两个入口及其目录内容。
+
+```bash
+mkdir -p data models
+ln -s /path/to/pilot_flat/data data/2026-12-08_pilot_flat
+ln -s /path/to/Qwen3-VL-4B-Instruct models/Qwen3-VL-4B-Instruct
+```
+
+训练读取 JSONL 中已有的提示词和 XML。训练 structured XML 时，同时覆盖 `dataset.train` 和 `dataset.validation`，指向独立生成的 structured 数据。
 
 | 配置区域 | 内容 |
 |---|---|
 | `name` | 实验名称，用于自动创建输出目录 |
-| `dataset.train` / `dataset.validation` | 训练、验证 JSONL，支持单路径或路径列表 |
-| `dataset.train_limit` / `dataset.validation_limit` | 每个 split 使用的前 N 条样本；`null` 为全部，仅建议短验证时限制 |
-| `env` | 本次训练显式设置的环境变量，例如 `CUDA_VISIBLE_DEVICES` |
+| `dataset.train` / `dataset.validation` | 训练和验证 JSONL，均为必填，各支持单路径或路径列表 |
+| `dataset.train_limit` / `dataset.validation_limit` | 每个划分使用的前 N 条样本，省略或填写 `null` 时使用全部 |
 | `swift` | ms-swift 原生 `SftArguments` 参数 |
 
-路径相对于启动命令的当前工作目录，建议始终在项目根目录启动；JSONL 内的相对图片路径则相对于**各自 JSONL 所在目录**。输入图片清单会转换到实验目录下的绝对路径副本，原始清单不修改。
+配置里的数据路径和本地模型路径相对于项目根目录。本地模型路径可以用 `./` 开头，模型 ID 可以直接填写，例如 `Qwen/Qwen3-VL-4B-Instruct`。JSONL 内的相对图片路径按各自源 JSONL 所在目录解析，处理后的清单写入实验目录。
 
 重复 `--set KEY=VALUE` 可覆盖字段，后面的同名覆盖优先。值按 JSON 解释，普通字符串也可直接填写：
 
@@ -48,14 +55,16 @@ CUDA_VISIBLE_DEVICES=0 python -m finetune \
   --set swift.lora_rank=32 \
   --set swift.lora_alpha=64 \
   --set 'swift.target_modules=["q_proj","v_proj"]' \
-  --set dataset.train=/path/to/data/train.jsonl \
-  --set dataset.validation=/path/to/data/val.jsonl \
-  --set swift.model=/path/to/Qwen3-VL-4B-Instruct
+  --set dataset.train=data/2026-12-08_pilot_flat/train.jsonl \
+  --set dataset.validation=data/2026-12-08_pilot_flat/val.jsonl \
+  --set swift.model=./models/Qwen3-VL-4B-Instruct
 ```
 
-`swift` 区域可增加框架支持的参数；训练前检查当前安装的 ms-swift 是否识别该名称。输出目录、版本子目录和数据清单由项目入口管理，通过 `--output-dir` 或 `dataset` 设置，不能在 `swift` 中重复配置。
+`swift` 区域使用 ms-swift 的原生命令行参数。设为 `null` 的字段由框架选择默认值，`report_to=[]` 对应 `report_to=none`。项目入口通过 `--output-dir` 和 `dataset` 设置输出目录与数据清单。
 
-`--dry-run` 准备并检查数据、保存合并配置，不加载模型或启动训练。实际训练才会解析框架完整默认参数。每次使用新输出目录，已有非空目录不会覆盖。
+`CUDA_VISIBLE_DEVICES`、`NPROC_PER_NODE` 等环境变量在终端设置，Swift 启动时会直接继承。
+
+`--dry-run` 准备并检查数据，保存实验配置摘要。单机有效 batch size 根据显式设置的每卡 batch size、梯度累积和环境变量 `NPROC_PER_NODE` 计算，进程数默认是 1。每卡 batch size、梯度累积或实际进程数在准备阶段无法确定时，摘要记为 `null`。框架解析后的训练参数由 ms-swift 保存到 `args.json`。每次使用新的输出目录。
 
 ## 默认训练策略
 
@@ -106,30 +115,23 @@ CUDA_VISIBLE_DEVICES=0 python -m finetune \
 单机多卡由同一入口启动，例如：
 
 ```bash
-CUDA_VISIBLE_DEVICES=0,1 python -m finetune \
-  --config config/finetune/qwen3_vl_4b_lora.json \
-  --nproc-per-node 2
+CUDA_VISIBLE_DEVICES=0,1 NPROC_PER_NODE=2 python -m finetune \
+  --config config/finetune/qwen3_vl_4b_lora.json
 ```
 
-入口先准备一次实验目录，再启动内部 `torchrun`；不要在外部再包一层 `torchrun`。本入口支持单机多卡，不提供多机调度。
+PhysSpec 准备好数据后进入 `swift sft`。ms-swift 根据 `NPROC_PER_NODE` 调用 `torchrun` 启动多卡训练。 [ms-swift 多卡参数](https://swift.readthedocs.io/en/v4.6/Instruction/Command-line-parameters.html#other-environment-variables)
 
 默认使用 `outputs/YYYY-MM-DD/finetune/<时间>_<名称>/`，也可通过 `--output-dir` 指定新目录。
 
+默认通过 `swift.report_to=["swanlab"]` 在本地记录训练指标，例如训练 loss、验证 loss 和学习率。终端直接显示训练输出和错误。激活训练环境后，用 `swanlab watch outputs/YYYY-MM-DD/finetune/HHMMSS_name/swanlog` 打开指标看板。如果设置了 `SWANLAB_LOGDIR`，将该路径传给 `swanlab watch`。 [SwanLab 本地看板](https://docs.swanlab.cn/en/guide_cloud/offline-board.html)
+
 | 文件 | 含义 |
 |---|---|
-| `source_config.json` | 加载的基础配置 |
-| `overrides.json` | 命令行覆盖记录 |
-| `resolved_config.json` | 合并并解析路径后的项目配置 |
+| `config.json` | 模型、源数据路径、样本上限、有效 batch size、学习率及训练规模等关键配置 |
 | `args.json` | ms-swift 解析后的完整参数，包括默认值和派生值 |
-| `training_args.json` | 实际 Transformers Trainer 参数 |
-| `dataset_manifest.json` | 数据来源、样本数量、哈希和准备结果 |
 | `data/*.jsonl` | 本次训练使用的图片绝对路径清单 |
-| `environment.json` | 实际 Python、依赖、CUDA、GPU 等环境信息 |
-| `command.json` | 实际训练子进程命令、工作目录及进程数 |
-| `train.log` | 训练进程输出 |
-| `status.json` / `result.json` | 执行状态和训练结果 |
+| `swanlog/` | 默认的 SwanLab 指标目录 |
+| `logging.jsonl` | ms-swift 保存的训练日志和结果 |
 | `checkpoint-*` | LoRA 权重及框架保存的训练恢复状态 |
-
-参数优先级是：配置文件 → 命令行覆盖 → 框架解析默认值。检查本次实际参数时先看 `resolved_config.json`，完整列表看 `args.json` 和 `training_args.json`。
 
 官方参考：[Qwen3-VL 微调实践](https://swift.readthedocs.io/en/latest/BestPractices/Qwen3-VL-Best-Practice.html)、[ms-swift 参数说明](https://swift.readthedocs.io/en/latest/Instruction/Command-line-parameters.html)。

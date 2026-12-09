@@ -4,4 +4,7 @@ ms-swift>=4.6
 transformers>=4.57
 qwen-vl-utils>=0.0.14
 decord>=0.6.0
+swanlab[dashboard]>=0.5
+# The dashboard extra currently selects a SwanBoard beta. Allow it in uv.
+swanboard>=0.1.8b1
 tensorboard>=2.18

@@ -114,7 +114,7 @@ uv run --locked physspec-datagen generate --config config/dataset_pilot.json --w
 
 ## VLM 微调
 
-使用与数据生成环境独立的 `.venv-vlm`，通过 ms-swift 对 Qwen3-VL-4B-Instruct 做 LLM LoRA 微调。训练依赖在 `requirements/vlm.txt` 中声明兼容要求，不固定为所有服务器共用的版本；安装脚本支持按机器选择 Python、PyTorch 源和依赖约束。每次实验记录实际依赖版本。
+使用与数据生成环境独立的 `.venv-vlm`，通过 ms-swift 对 Qwen3-VL-4B-Instruct 做 LLM LoRA 微调。训练依赖在 `requirements/vlm.txt` 中声明兼容要求，不固定为所有服务器共用的版本；安装脚本支持按机器选择 Python、PyTorch 源和依赖约束。
 
 ```bash
 # 在训练服务器的项目根目录执行
@@ -127,7 +127,7 @@ CUDA_VISIBLE_DEVICES=0 python -m finetune \
   --set swift.learning_rate=5e-5
 ```
 
-默认配置指向 Delta 的模型和 pilot 数据目录；在其他服务器上通过配置或 `--set` 修改路径。默认冻结视觉编码器和多模态连接层，只训练语言模型的 LoRA。每次运行保存合并后的配置、ms-swift 完整参数、Trainer 参数、环境信息、日志和 checkpoint。数据清单中的相对图片路径按各自清单目录解析，源数据保持不变。
+默认配置通过项目内的 `data/` 和 `models/` 读取 Pilot 数据与模型。默认冻结视觉编码器和多模态连接层，只训练语言模型的 LoRA。实验目录保存配置摘要、ms-swift 参数和日志、SwanLab 指标以及 checkpoint。数据清单中的相对图片路径按各自清单目录解析。
 
 详细配置、短训练验证、多卡启动和实验产物见 [微调使用说明](docs/finetuning.md)。
 
