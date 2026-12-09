@@ -106,7 +106,7 @@ uv run --locked physspec-datagen generate --config config/dataset_pilot.json --w
 
 `generate` 在生成数据时写出 `train.jsonl`、`val.jsonl` 和 `test.jsonl`。清单中的图片路径都相对于清单所在目录。整份数据目录移动后，仍可从新位置读取图片。每条样本的英文提示词使用[训练提示词模板](src/datagen/training_prompt.toml)。
 
-视角按方位角槽位和三个俯角层分层采样，默认配置俯角为 −40° 至 −15°。相机高于地面至少 0.15 m，斜向下观察，向下俯角最多 50°；候选视角排除房间墙背面，要求非房间墙体、非 plane 内容覆盖至少 3% 的画面，并检查边缘裁切。每个视角最多尝试 32 次，失败会报错，不减少配置要求的视角数。`camera.json` 和 `sample.json` 保留采样质量记录；相机采样与外观随机化使用独立随机数流。细节见[深度与相机](docs/data_pipeline_v1.md#深度与相机)。
+视角按方位角槽位和三个俯角层分层采样，默认配置俯角为 −40° 至 −15°。相机高于地面至少 0.15 m，斜向下观察，向下俯角最多 50°。候选视角排除房间墙背面，要求非房间墙体、非 plane 内容覆盖至少 3% 的画面，并检查边缘裁切。候选不合格就重试，每个视角最多尝试 32 次。达不到配置的视角数时，生成报错。相机采样与外观随机化使用独立随机数流。 [深度与相机](docs/data_pipeline_v1.md#深度与相机)
 
 标签仅包含 plane、sphere、capsule、cylinder、ellipsoid、box 六种静态基本体。所有 geom 直接位于 `<worldbody>` 下，`pos`、`quat` 分别表示世界位置和朝向；不含 `<body>`、`<asset>`、外观、关节或动力学参数。导出器按几何内容排序，连续命名为 `g0000`、`g0001`，数值最多保留 6 位小数。
 

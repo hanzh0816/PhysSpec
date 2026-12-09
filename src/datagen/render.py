@@ -139,12 +139,11 @@ class Renderer:
                     light.pos[:] = center.pos
                     light.dir[:] = center.forward
         metadata = _camera_metadata(renderer.scene, self.width, self.height)
-        rgb = renderer.render().copy()
+        rgb = renderer.render()
         renderer.enable_depth_rendering()
-        depth = renderer.render().copy()
-        renderer.disable_depth_rendering()
+        depth = renderer.render()
         renderer.enable_segmentation_rendering()
-        segmentation = renderer.render().copy()
+        segmentation = renderer.render()
         renderer.disable_segmentation_rendering()
         geom_ids = np.where(
             segmentation[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM),

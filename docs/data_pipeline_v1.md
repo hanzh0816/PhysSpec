@@ -115,8 +115,6 @@ g = round(1 + 254 × (1 - clip((d - near) / (far - near), 0, 1)))
 
 每个候选相机先渲染并检查构图：非房间墙体、非 plane 几何的可见像素至少占全图 3%，且至少看见两个内容 geom。房间墙体按 `*_wall` 或 `wall_*` 名称识别；收纳箱的侧板仍是有效内容。图像四周约 1% 宽的边框内，非 plane 前景像素不得超过全图的 0.5%，以排除明显裁切。未通过的候选会重试，每个视角最多尝试 `max_attempts` 次；仍不能满足条件时生成报错，不跳过视角或缩减样本数。
 
-`sample.json` 和 `camera.json` 的 `view_sampling` 保存方位角、elevation、距离、分层编号与尝试次数；其 `quality` 保存实际相机高度、向下俯角、前景/内容/边框像素占全图比例，以及墙体内侧和场景包围球外侧检查结果。`summary.json.view_quality` 汇总整份数据的最小内容占比、最大边框占比、最小相机高度、俯角范围和拒绝候选数。
-
 相机内参根据实际渲染视锥计算，像素中心从 `(0,0)` 开始。训练输入使用 OpenCV 坐标：X 右、Y 下、Z 前；`T_world_camera_cv` 将相机点变换到世界坐标。相机 JSON 另存实际渲染相机，供 XML 重渲染复用。提示词内标定保留 6 位小数，JSON 文件保留完整数值。
 
 ## 数据集划分与规模
@@ -165,9 +163,8 @@ uv run --locked physspec-datagen generate --config config/dataset_pilot.json --w
         ├── depth.png              # VLM 输入
         ├── depth_m.npy / depth_mm.png
         ├── segmentation.npy       # 源 geom ID，-1 为背景
-        ├── camera.json            # 标定、实际渲染相机、采样质量
-        ├── target.xml             # 当前视角的监督标签
-        └── sample.json            # 当前视角记录、源 geom ID、采样质量
+        ├── camera.json            # 标定和实际渲染相机
+        └── target.xml             # 当前视角的监督标签
 ```
 
 `scene.json` 的 `geoms` 由 `geom_records` 记录源 geom 信息与快照世界位姿；样本中的 `visible_geom_ids`、`target_geom_ids` 和分割图使用源模型的 geom ID。这些信息用于筛选和核对，不进入 VLM 用户消息。`gNNNN` 是当前 XML 排序后的名称，不是源 ID；flat 版本不生成对象树或额外名称映射。
@@ -182,7 +179,9 @@ uv run --locked python scripts/data/check_dataset.py /path/to/dataset --render-l
 
 验收脚本加载全部场景 XML 和 target XML，核对平铺标签结构、零自由度、图片与标签的对应关系，以及场景组是否跨数据划分。`--render-limit` 控制重渲染深度的样本数上限，默认 16，设为 0 时只执行前面的全量检查。结果写入数据目录的 `check.json`。
 
-检查保留全图原始深度 MAE/RMSE、前景 IoU；通过条件为有效区域 IoU、内部区域前景 IoU 大于 0.995，内部深度 RMSE 小于 2 mm。内部区域排除两次渲染中各 geom 的一像素边界：旋转对称体在规范化姿态后解析几何不变，但 MuJoCo 曲面的有限三角划分和不同 GL 后端会改变少数边缘像素。内部区域仍会暴露物体缺失或位移，边缘差异保留在原始指标中。单元测试另用 `mj_ray` 检查解析几何，避免仅靠渲染判定。
+检查记录全图原始深度 MAE、RMSE 和前景 IoU。有效区域 IoU 和内部区域前景 IoU 都必须大于 0.995。内部深度 RMSE 超过 2 mm 的样本及其误差列在 `check.json` 的 `interior_depth_rmse_exceedances`，验收会继续检查其余样本。
+
+内部区域排除两次渲染中各 geom 的一像素边界。旋转对称体在规范化姿态后解析几何一致，MuJoCo 曲面的有限三角划分和不同 GL 后端可能改变少数边缘像素。内部区域仍会暴露物体缺失或位移，边缘差异保留在原始指标中。单元测试也用 `mj_ray` 检查解析几何。
 
 测试使用标准库 unittest：
 
@@ -190,4 +189,4 @@ uv run --locked python scripts/data/check_dataset.py /path/to/dataset --render-l
 MUJOCO_GL=egl uv run --locked python -m unittest discover -s tests -v
 ```
 
-新增场景家族时，在 `scenes.py` 增加生成函数，在 `FAMILIES` 和 `_GENERATORS` 中登记名称，再将名称加入配置的 `families` 列表。训练前按所选 Qwen processor 统计实际 input＋output token 长度；`summary.json` 的字符数不能替代 token 数。
+新增场景家族时，在 `scenes.py` 增加生成函数，在 `_GENERATORS` 中登记名称和函数，再将名称加入配置的 `families` 列表。训练前按所选 Qwen processor 统计实际 input＋output token 长度；`summary.json` 的字符数不能替代 token 数。

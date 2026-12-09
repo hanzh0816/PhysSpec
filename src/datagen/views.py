@@ -62,10 +62,8 @@ def sampling_settings(options=None):
 
 
 class ViewSampler:
-    def __init__(self, model, data, count, fovy, seed, options=None):
-        if type(count) is not int or count < 1:
-            raise ValueError("views_per_scene must be a positive integer")
-        self.settings = sampling_settings(options)
+    def __init__(self, model, data, count, fovy, seed, settings):
+        self.settings = settings
         self.data = data
         self.count = count
         self.rng = np.random.default_rng(seed)
@@ -137,8 +135,6 @@ class ViewSampler:
         return start * 0.5, (length - 1) * 0.5
 
     def candidate(self, view):
-        if not 0 <= view < self.count:
-            raise ValueError("View index is outside views_per_scene")
         slot = self.azimuth_span / self.count
         azimuth = self.azimuth_start + (
             view + 0.5 + self.rng.uniform(-0.4, 0.4)
@@ -150,17 +146,7 @@ class ViewSampler:
         distance = float(
             self.distance * self.rng.uniform(*self.settings["distance_scale"])
         )
-        camera = orbit_camera(self.center, distance, azimuth, elevation)
-        return camera, {
-            "azimuth_degrees": float(azimuth % 360),
-            "elevation_degrees": elevation,
-            "distance_m": distance,
-            "azimuth_slot": view,
-            "elevation_band": band,
-            "azimuth_window_degrees": {
-                "start": self.azimuth_start, "span": self.azimuth_span,
-            },
-        }
+        return orbit_camera(self.center, distance, azimuth, elevation)
 
     def quality(self, observation):
         metadata = observation["camera"]
@@ -202,15 +188,11 @@ class ViewSampler:
         return metrics
 
     def sample(self, renderer, view):
-        for attempt in range(1, self.settings["max_attempts"] + 1):
-            camera, proposal = self.candidate(view)
+        for _ in range(self.settings["max_attempts"]):
+            camera = self.candidate(view)
             observation = renderer.render(self.data, camera)
             quality = self.quality(observation)
             if quality["passed"]:
-                observation["camera"]["view_sampling"] = proposal | {
-                    "attempts": attempt,
-                    "quality": quality,
-                }
                 return observation
         raise RuntimeError(
             f"No acceptable camera for view {view} after {self.settings['max_attempts']} attempts: {quality}"

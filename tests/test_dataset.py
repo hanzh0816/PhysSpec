@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
+
 from datagen import __version__
 from datagen.build import DEFAULTS, build_dataset, prompt, read_jsonl, scene_jobs
 
@@ -69,11 +71,12 @@ class DatasetTest(unittest.TestCase):
                 self.assert_flat_label(
                     view_dir / "target.xml", len(record["target_geom_ids"])
                 )
-                sample = json.loads((view_dir / "sample.json").read_text())
-                self.assertEqual(sample, record)
+                self.assertFalse((view_dir / "sample.json").exists())
                 camera = json.loads((view_dir / "camera.json").read_text())
-                self.assertEqual(camera["view_sampling"], record["view_sampling"])
-                self.assertTrue(record["view_sampling"]["quality"]["passed"])
+                self.assertNotIn("view_sampling", camera)
+                self.assertNotIn("view_sampling", record)
+            summary = json.loads((output / "summary.json").read_text())
+            self.assertNotIn("view_quality", summary)
             source = read_jsonl(output / "train.jsonl")[0]
             user = source["messages"][0]["content"]
             self.assertIn("range_m", user)
@@ -102,6 +105,9 @@ class DatasetTest(unittest.TestCase):
                 self.assertNotRegex(message, r"[\u4e00-\u9fff]")
             moved = root / "moved"
             shutil.move(output, moved)
+            # A depth offset in the first view should be reported without stopping the check.
+            depth_path = moved / records[0]["directory"] / "depth_m.npy"
+            np.save(depth_path, np.load(depth_path) + np.float32(0.005))
             subprocess.run(
                 [sys.executable, str(CHECK_SCRIPT), str(moved), "--render-limit", "12"],
                 cwd=temp,
@@ -110,9 +116,11 @@ class DatasetTest(unittest.TestCase):
             report = json.loads((moved / "check.json").read_text())
             self.assertEqual(report["compiled_targets"], 12)
             self.assertEqual(report["rendered_targets"], 12)
-            self.assertEqual(
-                json.loads((moved / "summary.json").read_text())["groups"], 6
-            )
+            self.assertEqual(report["interior_depth_rmse_threshold_m"], 0.002)
+            first_exceedance = report["interior_depth_rmse_exceedances"][0]
+            self.assertEqual(first_exceedance["id"], records[0]["id"])
+            self.assertGreater(first_exceedance["interior_depth_rmse_m"], 0.002)
+            self.assertEqual(summary["groups"], 6)
 
             for split in ("train", "val", "test"):
                 manifest = moved / f"{split}.jsonl"

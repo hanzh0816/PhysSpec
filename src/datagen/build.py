@@ -55,10 +55,6 @@ def read_jsonl(path):
         return [json.loads(line) for line in stream if line.strip()]
 
 
-def load_config(path):
-    return DEFAULTS | json.loads(Path(path).read_text())
-
-
 def split_groups(groups, ratios, rng):
     """Assign each scene to a split before rendering its views."""
     groups = list(dict.fromkeys(groups))
@@ -129,16 +125,13 @@ def build_scene(job, config, output):
         count,
         config["fovy"],
         job["seed"] + 2000000,
-        config.get("view_sampling"),
+        config["view_sampling"],
     )
     with Renderer(model, width=config["width"], height=config["height"]) as renderer:
         for view in range(count):
             if config["randomize_appearance"]:
                 randomize_appearance(model, rng)
-            try:
-                observation = sampler.sample(renderer, view)
-            except RuntimeError as exc:
-                raise RuntimeError(f"Scene {job['id']}: {exc}") from exc
+            observation = sampler.sample(renderer, view)
             view_dir = directory / "views" / f"{view:03d}"
             metadata = save_observation(
                 observation, view_dir, depth_range=config["depth_range"]
@@ -166,9 +159,7 @@ def build_scene(job, config, output):
                 "visible_geom_ids": visible,
                 "target_geom_ids": selected,
                 "target_scope": config["target_scope"],
-                "view_sampling": metadata["view_sampling"],
             }
-            write_json(view_dir / "sample.json", record)
             conversation = {
                 "messages": [
                     {
@@ -313,7 +304,6 @@ def build_dataset(config, output=None, workers=1):
     for split, rows in splits.items():
         write_jsonl(output / f"{split}.jsonl", rows)
     make_preview(output, records)
-    qualities = [record["view_sampling"]["quality"] for record in records]
     summary = {
         "version": __version__,
         "scenes": len(jobs),
@@ -324,18 +314,6 @@ def build_dataset(config, output=None, workers=1):
         "resolution": [config["width"], config["height"]],
         "target_scope": config["target_scope"],
         "views_per_scene": config["views_per_scene"],
-        "view_quality": {
-            "rejected_candidates": sum(
-                record["view_sampling"]["attempts"] - 1 for record in records
-            ),
-            "min_content_fraction": min(item["content_fraction"] for item in qualities),
-            "max_border_fraction": max(item["border_fraction"] for item in qualities),
-            "min_camera_height_m": min(item["camera_height_m"] for item in qualities),
-            "downward_angle_degrees": [
-                min(item["downward_angle_degrees"] for item in qualities),
-                max(item["downward_angle_degrees"] for item in qualities),
-            ],
-        },
         "target_chars": {
             "mean": int(np.mean(lengths)),
             "p95": int(np.percentile(lengths, 95)),

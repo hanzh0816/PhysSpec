@@ -4,29 +4,6 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-FAMILIES = (
-    "primitives",
-    "stairs",
-    "tabletop",
-    "shelves",
-    "room",
-    "obstacles",
-    "articulated",
-    "stack",
-    "dining",
-    "living_room",
-    "bedroom",
-    "office",
-    "kitchen",
-    "workbench",
-    "storage",
-    "display",
-    "containers",
-    "ramps",
-    "railings",
-    "columns",
-)
-
 _PALETTE = np.array(
     [
         [0.80, 0.25, 0.20, 1],
@@ -678,33 +655,29 @@ def _columns(world, rng):
             _box(column, f"column_cap_{row}_{index}", [0.18, 0.18, 0.05], [0, 0, height - 0.05], color)
 
 
-_GENERATORS = dict(
-    zip(
-        FAMILIES,
-        (
-            _primitives,
-            _stairs,
-            _tabletop,
-            _shelves,
-            _room,
-            _obstacles,
-            _articulated,
-            _stack,
-            _dining,
-            _living_room,
-            _bedroom,
-            _office,
-            _kitchen,
-            _workbench,
-            _storage,
-            _display,
-            _containers,
-            _ramps,
-            _railings,
-            _columns,
-        ),
-    )
-)
+_GENERATORS = {
+    "primitives": _primitives,
+    "stairs": _stairs,
+    "tabletop": _tabletop,
+    "shelves": _shelves,
+    "room": _room,
+    "obstacles": _obstacles,
+    "articulated": _articulated,
+    "stack": _stack,
+    "dining": _dining,
+    "living_room": _living_room,
+    "bedroom": _bedroom,
+    "office": _office,
+    "kitchen": _kitchen,
+    "workbench": _workbench,
+    "storage": _storage,
+    "display": _display,
+    "containers": _containers,
+    "ramps": _ramps,
+    "railings": _railings,
+    "columns": _columns,
+}
+FAMILIES = tuple(_GENERATORS)
 
 
 def generate_scene(family: str, seed: int) -> str:

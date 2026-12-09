@@ -1,12 +1,12 @@
 """Check rendered camera coverage and rejection of unusable observations."""
 
-from collections import Counter
 import copy
 import unittest
 
 import mujoco
 import numpy as np
 
+from datagen.build import build_dataset
 from datagen.render import Renderer
 from datagen.scenes import generate_scene
 from datagen.views import ViewSampler, sampling_settings
@@ -49,7 +49,7 @@ def quality_fixture(options=None):
     """)
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
-    sampler = ViewSampler(model, data, 12, 45, 42, options)
+    sampler = ViewSampler(model, data, 12, 45, 42, sampling_settings(options))
     ids = np.zeros((120, 160), dtype=np.int32)
     ids[35:85, 40:80] = 2
     ids[35:85, 80:120] = 3
@@ -62,17 +62,19 @@ class ViewSamplingTest(unittest.TestCase):
             with self.subTest(elevation=elevation):
                 with self.assertRaises(ValueError):
                     sampling_settings({"elevation_degrees": elevation})
-        model, data = scene("primitives")
         for count in (0, -1, True, 1.0):
             with self.subTest(count=count):
                 with self.assertRaisesRegex(ValueError, "views_per_scene"):
-                    ViewSampler(model, data, count, 45, 42)
+                    build_dataset({"families": ["primitives"], "views_per_scene": count})
 
     def test_twelve_rendered_views_cover_elevation_bands_reproducibly(self):
         model, data = scene("primitives")
-        sampler = ViewSampler(model, data, 12, 45, 123)
-        replay = ViewSampler(model, data, 12, 45, 123)
+        settings = sampling_settings()
+        sampler = ViewSampler(model, data, 12, 45, 123, settings)
+        replay = ViewSampler(model, data, 12, 45, 123, settings)
         observations = []
+        elevation_edges = np.linspace(*settings["elevation_degrees"], 4)
+        azimuths_by_band = [[], [], []]
         with Renderer(model, width=160, height=120) as renderer:
             for view in range(12):
                 observation = sampler.sample(renderer, view)
@@ -90,34 +92,26 @@ class ViewSamplingTest(unittest.TestCase):
                 np.testing.assert_allclose(
                     observation["depth"], repeated["depth"], equal_nan=True
                 )
-                sampling = observation["camera"]["view_sampling"]
-                quality = sampling["quality"]
+                self.assertNotIn("view_sampling", observation["camera"])
+                quality = sampler.quality(observation)
                 self.assertTrue(quality["passed"])
                 self.assertGreaterEqual(quality["camera_height_m"], 0.15)
                 self.assertGreaterEqual(quality["content_fraction"], 0.03)
                 self.assertLessEqual(quality["border_fraction"], 0.005)
                 self.assertTrue(quality["outside_scene_bounds"])
                 self.assertGreaterEqual(quality["visible_content_geoms"], 2)
-                self.assertGreaterEqual(sampling["attempts"], 1)
-                self.assertLessEqual(sampling["attempts"], 32)
-                transform = np.asarray(observation["camera"]["T_world_camera_cv"])
-                self.assertLess(transform[2, 2], 0)
-                self.assertAlmostEqual(
-                    quality["downward_angle_degrees"],
-                    -sampling["elevation_degrees"],
-                    delta=1e-4,
-                )
-        sampling = [item["camera"]["view_sampling"] for item in observations]
+                band = view % 3
+                elevation = -quality["downward_angle_degrees"]
+                self.assertGreaterEqual(elevation, elevation_edges[band] - 1e-4)
+                self.assertLessEqual(elevation, elevation_edges[band + 1] + 1e-4)
+                forward = np.asarray(observation["camera"]["T_world_camera_cv"])[:3, 2]
+                azimuth = np.degrees(np.arctan2(forward[1], forward[0])) % 360
+                azimuths_by_band[band].append(azimuth)
         self.assertEqual(len(observations), 12)
-        self.assertEqual(
-            Counter(item["elevation_band"] for item in sampling), {0: 4, 1: 4, 2: 4}
-        )
         # Each altitude layer should have cameras around the entire scene.
-        for band in range(3):
-            angles = np.sort(
-                [item["azimuth_degrees"] for item in sampling
-                 if item["elevation_band"] == band]
-            )
+        for azimuths in azimuths_by_band:
+            self.assertEqual(len(azimuths), 4)
+            angles = np.sort(azimuths)
             circular_gaps = np.diff(np.r_[angles, angles[0] + 360])
             self.assertLess(circular_gaps.max(), 180)
         positions = {
@@ -128,7 +122,7 @@ class ViewSamplingTest(unittest.TestCase):
 
     def test_room_views_stay_on_open_side_and_show_furniture(self):
         model, data = scene("room")
-        sampler = ViewSampler(model, data, 12, 45, 321)
+        sampler = ViewSampler(model, data, 12, 45, 321, sampling_settings())
         geom_type = mujoco.mjtObj.mjOBJ_GEOM
         back = mujoco.mj_name2id(model, geom_type, "back_wall")
         left = mujoco.mj_name2id(model, geom_type, "left_wall")
@@ -155,7 +149,7 @@ class ViewSamplingTest(unittest.TestCase):
                     self.assertGreaterEqual(
                         len(np.unique(observation["geom_ids"][visible_furniture])), 2
                     )
-                    quality = observation["camera"]["view_sampling"]["quality"]
+                    quality = sampler.quality(observation)
                     self.assertTrue(quality["passed"])
                     self.assertTrue(quality["inside_wall_boundary"])
 
