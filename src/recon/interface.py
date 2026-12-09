@@ -32,12 +32,7 @@ def run_method(
     if not method.isidentifier():
         raise ValueError(f"Invalid method name: {method}")
     module = f"{__package__}.methods.{method}.pipeline"
-    try:
-        pipeline = importlib.import_module(module)
-    except ModuleNotFoundError as exc:
-        if exc.name in (module, module.rpartition(".")[0]):
-            raise ValueError(f"No pipeline for method {method!r}") from exc
-        raise
+    pipeline = importlib.import_module(module)
     observation = Path(input_dir).expanduser().resolve()
     validate_observation(observation)
     output = create_output_dir(output_dir, "reconstruction", method)

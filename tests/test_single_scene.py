@@ -13,11 +13,54 @@ from PIL import Image
 
 from recon import methods
 from recon.__main__ import main
+from recon.evaluate import check_static
 from recon.interface import run_method
 from recon.methods.deepseek import pipeline as deepseek
 
 
 class SingleSceneTest(unittest.TestCase):
+    def test_static_check_accepts_small_timestep_and_rejects_dynamic_scene(self):
+        import mujoco
+
+        static = mujoco.MjModel.from_xml_string(
+            '<mujoco><option timestep="0.000001"/>'
+            '<worldbody><geom type="box" size="1 1 1"/></worldbody></mujoco>'
+        )
+        self.assertTrue(check_static(static, mujoco, np)["passed"])
+        dynamic = mujoco.MjModel.from_xml_string(
+            '<mujoco><worldbody><body><freejoint/>'
+            '<geom type="box" size="1 1 1"/></body></worldbody></mujoco>'
+        )
+        self.assertFalse(check_static(dynamic, mujoco, np)["passed"])
+
+    def test_prepare_records_plane_only_scene_quality_without_failing(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            root = Path(tmp)
+            source = root / "plane.xml"
+            source.write_text(
+                '<mujoco><visual><headlight ambient="0 0 0" '
+                'diffuse="0 0 0" specular="0 0 0"/></visual><worldbody>'
+                '<camera name="demo" pos="0 -2 2" '
+                'xyaxes="1 0 0 0 0.8660254 0.5"/>'
+                '<geom type="plane" size="0 0 0.1" rgba="0.5 0.5 0.5 1"/>'
+                '</worldbody></mujoco>'
+            )
+            output = root / "case"
+            self.assertEqual(
+                main([
+                    "prepare", "--scene", str(source), "--snapshot-seconds", "0",
+                    "--width", "160", "--height", "120", "--output-dir", str(output),
+                ]),
+                0,
+            )
+            report = json.loads((output / "validation.json").read_text())
+            self.assertTrue(report["success"])
+            self.assertFalse(report["quality"]["foreground_visible"])
+            self.assertFalse(report["quality"]["nonblank_rgb"])
+
     def test_prepare_reconstruct_and_evaluate(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -124,7 +167,7 @@ class SingleSceneTest(unittest.TestCase):
             }
             (observation / "camera.json").write_text(json.dumps(camera))
             (observation / "target.xml").write_text("<mujoco/>")
-            np.save(observation / "depth_m.npy", np.ones((6, 8), dtype=np.float32))
+            np.save(observation / "depth_m.npy", np.ones((6, 8), dtype=np.float64))
             method = root / "example_method"
             method.mkdir()
             (method / "pipeline.py").write_text(

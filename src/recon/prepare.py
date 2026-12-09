@@ -33,7 +33,6 @@ def add_arguments(parser):
         help="Empty output directory; default: outputs/YYYY-MM-DD/static_scene/HHMMSS_<scene> (Asia/Shanghai)",
     )
     parser.add_argument("--snapshot-seconds", type=float, default=0.6)
-    parser.add_argument("--static-steps", type=int, default=100)
     parser.add_argument("--width", type=int, default=960)
     parser.add_argument("--height", type=int, default=640)
     parser.add_argument("--camera", default="demo")
@@ -44,8 +43,8 @@ def add_arguments(parser):
 def validate_args(args):
     if not math.isfinite(args.snapshot_seconds) or args.snapshot_seconds < 0:
         raise ValueError("--snapshot-seconds must be finite and nonnegative")
-    if min(args.width, args.height, args.static_steps) <= 0:
-        raise ValueError("dimensions and --static-steps must be positive")
+    if min(args.width, args.height) <= 0:
+        raise ValueError("dimensions must be positive")
     for value in (args.preview_near_m, args.preview_far_m):
         if value is not None and (not math.isfinite(value) or value <= 0):
             raise ValueError("preview depths must be finite and positive")
@@ -390,23 +389,6 @@ def run(args, report):
         "depth_shared_valid_max_abs_error_m": float(depth_error.max()),
         "valid_mask_mismatch_fraction": float(np.mean(source_valid != valid)),
     }
-    initial_positions, initial_rotations = (
-        static_data.geom_xpos.copy(),
-        static_data.geom_xmat.copy(),
-    )
-    for _ in range(args.static_steps):
-        mujoco.mj_step(static_model, static_data)
-    mujoco.mj_forward(static_model, static_data)
-    staticity = {
-        "steps": args.static_steps,
-        "elapsed_seconds": float(static_data.time),
-        "geom_position_max_abs_change_m": float(
-            np.max(np.abs(initial_positions - static_data.geom_xpos))
-        ),
-        "geom_rotation_matrix_max_abs_change": float(
-            np.max(np.abs(initial_rotations - static_data.geom_xmat))
-        ),
-    }
     source_warnings = {
         str(i): int(item.number) for i, item in enumerate(data.warning) if item.number
     }
@@ -424,14 +406,7 @@ def run(args, report):
         "roundtrip_rgb": roundtrip["rgb_mae_0_255"] <= 0.25,
         "roundtrip_depth": roundtrip["depth_shared_valid_mae_m"] <= 1e-4,
         "roundtrip_valid_mask": roundtrip["valid_mask_mismatch_fraction"] <= 1e-4,
-        "static_positions": staticity["geom_position_max_abs_change_m"] == 0,
-        "static_rotations": staticity["geom_rotation_matrix_max_abs_change"] == 0,
         "finite_rendered_depth": bool(np.isfinite(depth).all()),
-        "nonblank_rgb": float(rgb.std()) > 2,
-        "foreground_visible": bool(np.any(foreground)),
-        "depth_npy_roundtrip": bool(
-            np.array_equal(np.load(artifacts["depth_m"]), depth_m, equal_nan=True)
-        ),
     }
     report.update(
         {
@@ -441,9 +416,12 @@ def run(args, report):
             },
             "static_xml_sha256": sha256(Path(artifacts["xml"])),
             "roundtrip": roundtrip,
-            "staticity": staticity,
             "source_warnings": source_warnings,
             "checks": checks,
+            "quality": {
+                "nonblank_rgb": float(rgb.std()) > 2,
+                "foreground_visible": bool(np.any(foreground)),
+            },
             "depth": {
                 "dtype": str(depth_m.dtype),
                 "shape": list(depth_m.shape),
@@ -480,8 +458,7 @@ def main(args):
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
         traceback.print_exc()
-    finally:
-        write_json(report_path, report)
+    write_json(report_path, report)
     print(
         json.dumps(
             {

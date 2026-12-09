@@ -34,8 +34,8 @@ def validate_observation(directory: Path) -> None:
             )
         rgb.verify()
     depth = np.load(directory / "depth_m.npy", allow_pickle=False)
-    if depth.dtype != np.float32 or depth.shape != (height, width):
-        raise ValueError("depth_m.npy must be float32 with shape (height, width)")
+    if depth.shape != (height, width):
+        raise ValueError("depth_m.npy must have shape (height, width)")
     if np.isinf(depth).any() or (depth <= 0).any():
         raise ValueError("depth_m.npy must contain positive optical-axis metres or NaN")
 

@@ -157,6 +157,8 @@ MuJoCo 加载 `smoke.xml`，把仿真推进到 **0.6 秒**，将球、箱子和�
 - `input/` 是给重建方法的观测。可以打开 `rgb.png` 看相机拍到了什么。`depth_m.npy` 给出各有效像素沿光轴的深度（米），`camera.json` 给出相机内参和世界位姿。
 - `reference/` 是留给评估器的参考。`scene.xml` 保存这一刻带外观的静态场景，采用单场景评估格式；datagen 的 `scene.xml`、`target.xml` 使用前述去外观的平铺标签格式。`foreground_mask.png` 标出可见的非平面物体。导出时对几何位姿、RGB 和深度的核对结果保存在 `case/validation.json`。
 
+导出验证保留几何、RGB-D 一致性和零自由度检查；图像是否有明显变化、是否包含前景仅作为 `validation.json` 的 `quality` 指标记录。静态场景不再额外仿真验证静止，`prepare` 的 `--static-steps` 参数已移除。
+
 ### 2. `run` 根据观测预测场景 XML
 
 ```bash
@@ -179,7 +181,7 @@ uv run --locked physspec-recon evaluate --xml outputs/example/deepseek/predicted
 
 `--xml` 指向第二步生成的预测。`--reference-dir` 要传第一步的 **`case/` 根目录**，因为评估器同时需要 `input/` 里的原始观测和 `reference/` 里的场景与前景掩码。
 
-评估器先用 MuJoCo 编译原始预测，并检查场景是否为零自由度、物体能否在至少 0.5 秒的仿真中保持静止。随后在一份评估副本中使用参考相机和光照，保留预测的物体几何，重新渲染 RGB 和深度。当前评估器支持由自包含的 MJCF 基本几何体组成的场景。
+评估器先用 MuJoCo 编译原始预测，检查场景是否为零自由度，以及一次前向计算后的状态是否有限。随后在一份评估副本中使用参考相机和光照，保留预测的物体几何，重新渲染 RGB 和深度。当前评估器支持由自包含的 MJCF 基本几何体组成的场景。
 
 在 `outputs/example/score/` 中，先看 `comparison.png` 对照原始观测与预测渲染，再看 `evaluation.json` 中的指标。前景轮廓 IoU 越高，说明物体在画面中覆盖的区域越吻合。在预测和参考都有有效深度的像素上，深度 MAE/RMSE 越低，说明这些表面离相机的距离越接近。RGB MAE 衡量颜色差异。这些指标描述的是这一个视角下的重建质量。
 
@@ -188,7 +190,7 @@ uv run --locked physspec-recon evaluate --xml outputs/example/deepseek/predicted
 | 方法接口 | 文件 | 格式 |
 |---|---|---|
 | 输入 | `rgb.png` | 与深度对齐的 RGB PNG，尺寸为 W × H |
-| 输入 | `depth_m.npy` | H × W 的 float32 数组，数值为沿相机光轴的正深度，单位米，背景为 NaN |
+| 输入 | `depth_m.npy` | H × W 的浮点数组，数值为沿相机光轴的正深度，单位米，背景为 NaN；导出器保存为 float32，方法输入也接受 float64 |
 | 输入 | `camera.json` | `width`、`height`、3×3 内参 `K`、相机在世界中的位置 `position_world_m` 和 3×3 旋转 `rotation_camera_to_world` |
 | 输出 | `predicted.xml` | 一个独立的静态 MuJoCo MJCF 文档，根元素为 `<mujoco>` |
 
