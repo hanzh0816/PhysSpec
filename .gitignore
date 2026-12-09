@@ -7,6 +7,9 @@ __pycache__/
 build/
 outputs/
 reports/
+/.vscode/
+/data
+/models
 .pytest_cache/
 .aws/
 .codex/
