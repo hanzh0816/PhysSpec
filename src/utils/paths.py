@@ -21,8 +21,6 @@ def create_output_dir(path: Path | None, category: str, label: str) -> Path:
             )
         return output
 
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", category):
-        raise ValueError("Output category must be a single directory name")
     safe_label = re.sub(r"[^A-Za-z0-9_-]+", "_", label).strip("_") or "run"
     now = datetime.now(OUTPUT_TIMEZONE)
     parent = OUTPUT_ROOT / now.strftime("%Y-%m-%d") / category
